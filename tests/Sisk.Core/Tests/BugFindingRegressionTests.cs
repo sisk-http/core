@@ -293,6 +293,75 @@ public sealed class BugFindingRegressionTests {
         Assert.AreEqual ( "from-response,from-extra", string.Join ( ",", response.Headers.GetValues ( "X-Extra" ) ).Replace ( " ", "" ) );
     }
 
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task MultipleIPv6LiteralListeningHostsMatchTheirRouters ( bool cadente ) {
+        if (!Socket.OSSupportsIPv6)
+            Assert.Inconclusive ( "IPv6 is not supported on this machine." );
+
+        ushort portA = ListeningPort.GetRandomPort ().Port;
+        ushort portB = ListeningPort.GetRandomPort ().Port;
+
+        var routerA = new Router ();
+        routerA.MapGet ( "/", ( HttpRequest req ) => new HttpResponse ( "a" ) );
+        var routerB = new Router ();
+        routerB.MapGet ( "/", ( HttpRequest req ) => new HttpResponse ( "b" ) );
+
+        var config = new HttpServerConfiguration () { AccessLogsStream = null, ErrorsLogsStream = null };
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "[::1]", portA ) ) { Router = routerA } );
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "[::1]", portB ) ) { Router = routerB } );
+        if (cadente)
+            config.Engine = new CadenteHttpServerEngine ();
+
+        using var server = new HttpServer ( config );
+        server.Start ();
+
+        StringAssert.EndsWith ( await SendRawGetAsync ( IPAddress.IPv6Loopback, $"[::1]:{portA}", portA, "/" ), "\r\n\r\na" );
+        StringAssert.EndsWith ( await SendRawGetAsync ( IPAddress.IPv6Loopback, $"[::1]:{portB}", portB, "/" ), "\r\n\r\nb" );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task ListeningHostPathPrefixRespectsSegmentBoundary ( bool cadente ) {
+        ushort port = ListeningPort.GetRandomPort ().Port;
+
+        var routerA = new Router ();
+        routerA.MapGet ( "/app/x", ( HttpRequest req ) => new HttpResponse ( "a" ) );
+        var routerB = new Router ();
+        routerB.MapGet ( "/application/x", ( HttpRequest req ) => new HttpResponse ( "b" ) );
+
+        var config = new HttpServerConfiguration () { AccessLogsStream = null, ErrorsLogsStream = null };
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "localhost", port, "/app" ) ) { Router = routerA } );
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "localhost", port, "/application" ) ) { Router = routerB } );
+        if (cadente)
+            config.Engine = new CadenteHttpServerEngine ();
+
+        using var server = new HttpServer ( config );
+        server.Start ();
+
+        StringAssert.EndsWith ( await SendRawGetAsync ( IPAddress.Loopback, $"localhost:{port}", port, "/app/x" ), "\r\n\r\na" );
+        StringAssert.EndsWith ( await SendRawGetAsync ( IPAddress.Loopback, $"localhost:{port}", port, "/application/x" ), "\r\n\r\nb" );
+    }
+
+    private static async Task<string> SendRawGetAsync ( IPAddress address, string host, ushort port, string path ) {
+        using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
+        using var tcp = new TcpClient ( address.AddressFamily );
+        await tcp.ConnectAsync ( address, port, cts.Token );
+        await using var stream = tcp.GetStream ();
+
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n" ), cts.Token );
+
+        using var received = new MemoryStream ();
+        await stream.CopyToAsync ( received, cts.Token );
+        string raw = Encoding.Latin1.GetString ( received.ToArray () );
+
+        StringAssert.StartsWith ( raw, "HTTP/1.1 200" );
+        return raw;
+    }
+
     private sealed class ThrowingRequestHandler : RequestHandler {
         public override HttpResponse? Execute ( HttpRequest request, HttpContext context ) =>
             throw new InvalidOperationException ( "handler-boom" );

@@ -114,10 +114,12 @@ public sealed class ListeningHostRepository : IList<ListeningHost> {
                 Span<ListeningPort> ports = CollectionsMarshal.AsSpan ( h._ports );
                 for (int P = 0; P < ports.Length; P++) {
                     ref ListeningPort p = ref ports [ P ];
+                    ReadOnlySpan<char> prefix = p.Path.AsSpan ().TrimEnd ( '/' );
 
                     if (p.Port == incomingPort
                         && HttpStringInternals.IsDnsMatch ( p.Hostname, incomingHost )
-                        && path.StartsWith ( p.Path, StringComparison.OrdinalIgnoreCase )) {
+                        && path.AsSpan ().StartsWith ( prefix, StringComparison.OrdinalIgnoreCase )
+                        && (path.Length == prefix.Length || path [ prefix.Length ] == '/')) {
                         return h;
                     }
                 }
