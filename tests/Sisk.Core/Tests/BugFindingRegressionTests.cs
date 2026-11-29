@@ -299,6 +299,8 @@ public sealed class BugFindingRegressionTests {
     public async Task MultipleIPv6LiteralListeningHostsMatchTheirRouters ( bool cadente ) {
         if (!Socket.OSSupportsIPv6)
             Assert.Inconclusive ( "IPv6 is not supported on this machine." );
+        if (!cadente && !OperatingSystem.IsWindows ())
+            Assert.Inconclusive ( "The managed HttpListener rejects IPv6 literal prefixes outside Windows." );
 
         ushort portA = ListeningPort.GetRandomPort ().Port;
         ushort portB = ListeningPort.GetRandomPort ().Port;
@@ -317,8 +319,8 @@ public sealed class BugFindingRegressionTests {
         using var server = new HttpServer ( config );
         server.Start ();
 
-        StringAssert.EndsWith ( await SendRawGetAsync ( IPAddress.IPv6Loopback, $"[::1]:{portA}", portA, "/" ), "\r\n\r\na" );
-        StringAssert.EndsWith ( await SendRawGetAsync ( IPAddress.IPv6Loopback, $"[::1]:{portB}", portB, "/" ), "\r\n\r\nb" );
+        StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://[::1]:{portA}/" ) ), "\r\n\r\na" );
+        StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://[::1]:{portB}/" ) ), "\r\n\r\nb" );
     }
 
     [TestMethod]
@@ -341,18 +343,18 @@ public sealed class BugFindingRegressionTests {
         using var server = new HttpServer ( config );
         server.Start ();
 
-        StringAssert.EndsWith ( await SendRawGetAsync ( IPAddress.Loopback, $"localhost:{port}", port, "/app/x" ), "\r\n\r\na" );
-        StringAssert.EndsWith ( await SendRawGetAsync ( IPAddress.Loopback, $"localhost:{port}", port, "/application/x" ), "\r\n\r\nb" );
+        StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://localhost:{port}/app/x" ) ), "\r\n\r\na" );
+        StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://localhost:{port}/application/x" ) ), "\r\n\r\nb" );
     }
 
-    private static async Task<string> SendRawGetAsync ( IPAddress address, string host, ushort port, string path ) {
+    private static async Task<string> SendRawGetAsync ( Uri uri ) {
         using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
-        using var tcp = new TcpClient ( address.AddressFamily );
-        await tcp.ConnectAsync ( address, port, cts.Token );
+        using var tcp = new TcpClient ();
+        await tcp.ConnectAsync ( uri.DnsSafeHost, uri.Port, cts.Token );
         await using var stream = tcp.GetStream ();
 
         await stream.WriteAsync ( Encoding.ASCII.GetBytes (
-            $"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n" ), cts.Token );
+            $"GET {uri.PathAndQuery} HTTP/1.1\r\nHost: {uri.Authority}\r\nConnection: close\r\n\r\n" ), cts.Token );
 
         using var received = new MemoryStream ();
         await stream.CopyToAsync ( received, cts.Token );
