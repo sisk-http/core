@@ -624,6 +624,8 @@ internal class Assets {
 
         .page-toolbar {
             display: flex;
+            align-items: center;
+            gap: 0.4rem;
             justify-content: flex-end;
             margin: -0.5rem 0 1.25rem;
         }
@@ -2264,6 +2266,17 @@ internal class Assets {
 
             document.addEventListener('click', event => {
                 if (!(event.target instanceof Element)) {
+                    return;
+                }
+
+                const issueCopyButton = event.target.closest('.issue-copy-btn');
+                if (issueCopyButton) {
+                    copyText(issueCopyButton.getAttribute('data-copy-text') ?? '')
+                        .then(() => {
+                            issueCopyButton.textContent = 'Copied';
+                            window.setTimeout(() => issueCopyButton.textContent = 'Copy', 1200);
+                        })
+                        .catch(() => issueCopyButton.textContent = 'Copy failed');
                     return;
                 }
 

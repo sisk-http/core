@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Sisk.Core.Helpers;
 using Sisk.Core.Http;
 using Sisk.Core.Routing;
@@ -1533,6 +1534,51 @@ public class ApplicationMonitor : IDisposable, IAsyncDisposable {
 
             fragment += new HtmlElement ( "div", toolbar => {
                 toolbar.ClassList.Add ( "page-toolbar" );
+
+                var copyText = new StringBuilder ()
+                    .AppendLine ( CultureInfo.InvariantCulture, $"# {issue.Type}" )
+                    .AppendLine ()
+                    .AppendLine ( CultureInfo.InvariantCulture, $"- Location: {issue.Location}" )
+                    .AppendLine ( CultureInfo.InvariantCulture, $"- Status: {(issue.Resolved ? "Resolved" : "Unresolved")}" )
+                    .AppendLine ( CultureInfo.InvariantCulture, $"- Incidents: {issue.Count}" )
+                    .AppendLine ( CultureInfo.InvariantCulture, $"- First seen: {issue.FirstSeen:yyyy-MM-dd HH:mm:ss}" )
+                    .AppendLine ( CultureInfo.InvariantCulture, $"- Last seen: {issue.LastSeen:yyyy-MM-dd HH:mm:ss}" );
+
+                foreach (var occurrence in issue.Occurrences.Take ( 3 )) {
+                    copyText
+                        .AppendLine ()
+                        .AppendLine ( CultureInfo.InvariantCulture, $"## Incident at {occurrence.Timestamp:yyyy-MM-dd HH:mm:ss}" )
+                        .AppendLine ()
+                        .AppendLine ( CultureInfo.InvariantCulture, $"- Message: {occurrence.Message}" );
+
+                    if (occurrence.Request is not null)
+                        copyText.AppendLine ( CultureInfo.InvariantCulture, $"- Request: {occurrence.Request}" );
+
+                    copyText
+                        .AppendLine ()
+                        .AppendLine ( "```" )
+                        .AppendLine ( occurrence.Details.TrimEnd () )
+                        .AppendLine ( "```" );
+
+                    foreach (var customSection in occurrence.Sections ?? []) {
+                        string sectionText = Regex.Replace ( customSection.Html, @"</t[dh]>\s*<t[dh][^>]*>", ": " );
+                        sectionText = Regex.Replace ( sectionText, @"<br\s*/?>|</(tr|p|div|li|h\d)>", "\n" );
+                        sectionText = Regex.Replace ( sectionText, "<[^>]+>", string.Empty );
+                        sectionText = Regex.Replace ( WebUtility.HtmlDecode ( sectionText ), @"\n\s*\n", "\n" ).Trim ();
+
+                        copyText
+                            .AppendLine ()
+                            .AppendLine ( CultureInfo.InvariantCulture, $"### {customSection.Title}" )
+                            .AppendLine ()
+                            .AppendLine ( sectionText );
+                    }
+                }
+
+                toolbar += new HtmlElement ( "button", "Copy" )
+                    .WithClass ( "toolbar-btn issue-copy-btn" )
+                    .WithAttribute ( "type", "button" )
+                    .WithAttribute ( "title", "Copy the issue and its latest 3 incidents" )
+                    .WithAttribute ( "data-copy-text", copyText.ToString ().TrimEnd () );
 
                 if (issue.Resolved) {
                     toolbar += new HtmlElement ( "span", "Resolved" ).WithClass ( "issue-meta" );
