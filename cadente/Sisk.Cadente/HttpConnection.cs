@@ -34,8 +34,8 @@ sealed class HttpConnection : IDisposable, IAsyncDisposable {
     internal readonly Stream networkStream;
     internal IMemoryOwner<byte> requestPool, responsePool, outputPool;
 
-    static readonly HttpHeader ConnCloseHeader = new HttpHeader ( HttpHeaderName.Connection, "close" );
-    static readonly HttpHeader ContLengzHeader = new HttpHeader ( HttpHeaderName.ContentLength, "0" );
+    internal static readonly HttpHeader ConnectionCloseHeader = new HttpHeader ( HttpHeaderName.Connection, "close" );
+    internal static readonly HttpHeader EmptyContentLengthHeader = new HttpHeader ( HttpHeaderName.ContentLength, "0" );
 
     public HttpConnection ( HttpHostClient client, Stream connectionStream, HttpHost host, IPEndPoint endpoint ) {
         _client = client;
@@ -77,23 +77,26 @@ sealed class HttpConnection : IDisposable, IAsyncDisposable {
             HttpHostContext managedSession = new HttpHostContext ( _host, this, nextRequest, _client );
             await _host.InvokeContextCreated ( managedSession ).ConfigureAwait ( false );
 
+            if (managedSession.IsAborted) {
+                managedSession.Request._readingStream?.Dispose ();
+                return HttpConnectionState.ConnectionClosed;
+            }
+
             Logger.LogInformation ( $"HTTP {managedSession.Request.Method} {managedSession.Request.Path} Headers={managedSession.Request.Headers.Count} ConLength={managedSession.Request.ContentLength}" );
 
-            bool skipBodyDrain = nextRequest.IsExpecting100
-                && managedSession.Request._readingStream is null
-                && (nextRequest.IsChunked || nextRequest.ContentLength > 0);
+            bool skipBodyDrain = managedSession.ShouldSkipRequestBodyDrain;
 
             if (skipBodyDrain) {
                 managedSession.KeepAlive = false;
             }
 
-            if (!managedSession.KeepAlive || !nextRequest.CanKeepAlive) {
+            if (managedSession.ShouldCloseConnection) {
                 connectionCloseRequested = true;
-                managedSession.Response.Headers.Set ( ConnCloseHeader );
+                managedSession.PrepareResponseConnectionHeader ();
             }
 
             if (!managedSession.ResponseHeadersAlreadySent) {
-                managedSession.Response.Headers.Set ( ContLengzHeader );
+                managedSession.Response.Headers.Set ( EmptyContentLengthHeader );
 
                 await managedSession.WriteHttpResponseHeadersAsync ();
             }

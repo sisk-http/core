@@ -79,11 +79,20 @@ sealed class WrappedCompatibleNetworkStream ( Stream inner ) : Stream {
         }
     }
 
+    internal void CompleteForPublication () {
+        if (_s is HttpChunkedWriteStream chunked) {
+            chunked.Complete ( flush: false );
+        }
+        else {
+            Dispose ();
+        }
+    }
+
     protected override void Dispose ( bool disposing ) {
         _s.Dispose ();
     }
 
-    static Exception GetWrappedException ( Exception ex, int state ) {
+    internal static HttpListenerException GetWrappedException ( Exception ex, int state ) {
         var httpsysException = new HttpListenerException ( 100 + state, ex.Message );
         ref Exception? inner = ref GetInnerExceptionPrivateField ( httpsysException );
         inner = ex;

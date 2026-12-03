@@ -78,6 +78,36 @@ public sealed class HttpHostContext {
             : ValueTask.CompletedTask;
     }
 
+    internal void PublishResponse () {
+        if (!ResponseHeadersAlreadySent) {
+            if (ShouldSkipRequestBodyDrain) {
+                KeepAlive = false;
+            }
+
+            PrepareResponseConnectionHeader ();
+            Response.Headers.Set ( HttpConnection.EmptyContentLengthHeader );
+            WriteHttpResponseHeaders ();
+        }
+
+        Stream outputStream = PendingResponseStream ?? _connection.networkStream;
+        outputStream.Flush ();
+        Request.FinalResponsePublished = true;
+    }
+
+    internal void PrepareResponseConnectionHeader () {
+        if (ShouldCloseConnection) {
+            Response.Headers.Set ( HttpConnection.ConnectionCloseHeader );
+        }
+    }
+
+    internal bool ShouldCloseConnection => !KeepAlive || !Request.CanKeepAlive;
+
+    internal bool ShouldSkipRequestBodyDrain => Request.IsExpectingContinue
+        && Request._readingStream is null
+        && Request.HasBody;
+
+    internal bool IsAborted { get; private set; }
+
     /// <summary>
     /// Gets the HTTP request associated with this session.
     /// </summary>
@@ -107,6 +137,7 @@ public sealed class HttpHostContext {
     /// Aborts the underlying network stream, forcibly closing the connection.
     /// </summary>
     public void Abort () {
+        IsAborted = true;
         _connection.networkStream.Close ();
     }
 
@@ -130,6 +161,10 @@ public sealed class HttpHostContext {
         private HttpRequestBase _baseRequest;
         internal EndableStream? _readingStream;
         private HttpHeaderList? _headers;
+
+        internal bool CanKeepAlive => _baseRequest.CanKeepAlive;
+        internal bool IsExpectingContinue => _baseRequest.IsExpecting100;
+        internal bool FinalResponsePublished { get; set; }
 
         /// <summary>
         /// Gets the HTTP method (e.g., GET, POST) of the request.
@@ -164,6 +199,9 @@ public sealed class HttpHostContext {
         /// <summary>
         /// Gets the stream containing the content of the request.
         /// </summary>
+        /// <exception cref="InvalidOperationException">
+        /// The request still requires a 100 Continue reply, but the final response has already been sent.
+        /// </exception>
         public Stream GetRequestStream () {
             return GetRequestStreamCore ( true );
         }
@@ -183,7 +221,11 @@ public sealed class HttpHostContext {
                 }
             }
 
-            if (_baseRequest.IsExpecting100 && !wasExpectationSent && sendExpectation) {
+            if (IsExpectingContinue && !wasExpectationSent && sendExpectation) {
+                if (FinalResponsePublished) {
+                    throw new InvalidOperationException ( SR.HttpHostContext_InputStreamUnavailable );
+                }
+
                 _requestStream ??= new HttpRequestStream ( _networkStream, _baseRequest );
                 wasExpectationSent = HttpResponseSerializer.WriteExpectationContinue ( _requestStream );
 

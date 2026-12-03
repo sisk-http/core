@@ -372,6 +372,27 @@ public sealed class Server {
                     return new HttpResponse ( "ok" );
                 } );
 
+                router.SetRoute ( RouteMethod.Post, "/tests/deferred/response", ( HttpRequest req ) => {
+                    string id = req.Query [ "id" ].Value ?? string.Empty;
+                    string framing = req.Query [ "framing" ].Value ?? string.Empty;
+                    var state = DeferredActionsTestState.GetOrCreate ( id );
+
+                    req.Bag.Set ( new MemoryStream () );
+                    req.Context.EnqueueDeferredAction ( async () => {
+                        state.DeferredStarted.TrySetResult ( true );
+                        await state.AllowFinish.Task;
+                        state.DeferredExecuted.TrySetResult ( req.Bag.IsSet<MemoryStream> ( out var resource ) && resource.CanRead );
+                    } );
+
+                    if (framing == "empty") {
+                        return new HttpResponse ( 200 );
+                    }
+
+                    return new HttpResponse ( new StringContent ( "{\"ok\":true}", Encoding.UTF8, "application/json" ) ) {
+                        SendChunked = framing == "chunked"
+                    };
+                } );
+
                 router.SetRoute ( RouteMethod.Get, "/tests/deferred/order", ( HttpRequest req ) => {
                     string id = req.Query [ "id" ].Value ?? string.Empty;
                     var state = DeferredActionsTestState.GetOrCreate ( id );

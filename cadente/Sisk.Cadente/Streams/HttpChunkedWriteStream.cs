@@ -59,21 +59,26 @@ internal class HttpChunkedWriteStream : Stream {
         _stream.Write ( s_crlfBytes );
     }
 
+    internal void Complete ( bool flush ) {
+        if (_stream is not { } stream) {
+            return;
+        }
+        _stream = null!;
+
+        stream.Write ( s_finalChunkBytes );
+        if (flush) {
+            stream.Flush ();
+        }
+    }
+
     protected override void Dispose ( bool disposing ) {
-
         if (disposing) {
-
             try {
-                if (_stream != null && _stream.CanWrite) {
-                    _stream.Write ( s_finalChunkBytes );
-                    _stream.Flush ();
-                }
+                Complete ( flush: true );
             }
             catch {
                 ; // already disposed or closed
             }
-
-            _stream = null!;
         }
 
         base.Dispose ( disposing );

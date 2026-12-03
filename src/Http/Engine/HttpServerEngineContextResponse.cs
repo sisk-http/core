@@ -87,6 +87,12 @@ public abstract class HttpServerEngineContextResponse : IDisposable {
     public abstract void Close ();
 
     /// <summary>
+    /// Closes the response and sends any buffered output before post-response work runs.
+    /// Engines whose close operation already sends the response can use the default implementation.
+    /// </summary>
+    protected internal virtual void CloseAndPublish () => Close ();
+
+    /// <summary>
     /// Performs application-defined tasks associated with freeing, releasing, or resetting unmanaged resources.
     /// </summary>
     public abstract void Dispose ();

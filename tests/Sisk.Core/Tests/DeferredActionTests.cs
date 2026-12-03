@@ -46,6 +46,34 @@ public sealed class DeferredActionTests {
     }
 
     [TestMethod]
+    [DataRow ( "fixed", "{\"ok\":true}" )]
+    [DataRow ( "empty", "" )]
+    [DataRow ( "chunked", "{\"ok\":true}" )]
+    public async Task EnqueueDeferredAction_ClientReadsCompleteResponseWhileActionIsBlocked ( string framing, string expectedBody ) {
+        string id = NewId ();
+        var state = DeferredActionsTestState.GetOrCreate ( id );
+        using var timeout = new CancellationTokenSource ( TimeSpan.FromSeconds ( 5 ) );
+
+        try {
+            using var client = Server.GetHttpClient ();
+            using var request = new HttpRequestMessage ( HttpMethod.Post, $"/tests/deferred/response?id={id}&framing={framing}" );
+            using var response = await client.SendAsync ( request, HttpCompletionOption.ResponseHeadersRead, timeout.Token );
+
+            await state.DeferredStarted.Task.WaitAsync ( timeout.Token );
+            Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode );
+            Assert.AreEqual ( expectedBody, await response.Content.ReadAsStringAsync ( timeout.Token ) );
+            Assert.IsFalse ( state.DeferredExecuted.Task.IsCompleted );
+
+            state.AllowFinish.TrySetResult ( true );
+            Assert.IsTrue ( await state.DeferredExecuted.Task.WaitAsync ( timeout.Token ), "The deferred action must retain access to the request context." );
+        }
+        finally {
+            state.AllowFinish.TrySetResult ( true );
+            DeferredActionsTestState.Remove ( id );
+        }
+    }
+
+    [TestMethod]
     public async Task EnqueueDeferredAction_ResponseStreaming_ExecutesOnlyAfterStreamIsClosed () {
         string id = NewId ();
         var state = DeferredActionsTestState.GetOrCreate ( id );

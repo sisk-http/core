@@ -446,7 +446,12 @@ public partial class HttpServer {
 
 finishSending:
 #region Step 5 - Close streams and send response
-            baseResponse.Close ();
+            if (srContext._deferredActions.IsEmpty) {
+                baseResponse.Close ();
+            }
+            else {
+                baseResponse.CloseAndPublish ();
+            }
             closeStream = false;
 
             // run deferred actions

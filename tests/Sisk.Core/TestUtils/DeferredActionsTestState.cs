@@ -19,6 +19,9 @@ public sealed class DeferredActionsTestCase {
     public TaskCompletionSource<bool> AllowFinish { get; } =
         new ( TaskCreationOptions.RunContinuationsAsynchronously );
 
+    public TaskCompletionSource<bool> DeferredStarted { get; } =
+        new ( TaskCreationOptions.RunContinuationsAsynchronously );
+
     public TaskCompletionSource<bool> DeferredExecuted { get; } =
         new ( TaskCreationOptions.RunContinuationsAsynchronously );
 

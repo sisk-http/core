@@ -132,8 +132,9 @@ sealed class BufferedConnectionStream : Stream {
         if (bufferedWriteLength == 0)
             return;
 
-        baseStream.Write ( writeBuffer.Span [ ..bufferedWriteLength ] );
+        int length = bufferedWriteLength;
         bufferedWriteLength = 0;
+        baseStream.Write ( writeBuffer.Span [ ..length ] );
     }
 
     private async ValueTask WritePendingBytesAsync ( CancellationToken cancellationToken ) {

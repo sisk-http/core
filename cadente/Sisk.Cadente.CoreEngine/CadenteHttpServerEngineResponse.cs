@@ -21,7 +21,7 @@ namespace Sisk.Cadente.CoreEngine {
         private readonly HttpHostContext.HttpResponse _response;
         private readonly HttpHostContext _httpHostContext;
         private CadenteHttpServerEngineContext? _context;
-        private Stream? _outputStream;
+        private WrappedCompatibleNetworkStream? _outputStream;
         private CadenteEngineHeaderList _headers;
 
         internal void SetContext ( CadenteHttpServerEngineContext context ) {
@@ -80,7 +80,16 @@ namespace Sisk.Cadente.CoreEngine {
         }
 
         /// <inheritdoc/>
-        public override Stream OutputStream => _outputStream ??= new WrappedCompatibleNetworkStream ( _response.GetResponseStream ( SendChunked ) );
+        public override Stream OutputStream {
+            get {
+                if (_outputStream is null) {
+                    _httpHostContext.PrepareResponseConnectionHeader ();
+                    _outputStream = new WrappedCompatibleNetworkStream ( _response.GetResponseStream ( SendChunked ) );
+                }
+
+                return _outputStream;
+            }
+        }
 
         /// <inheritdoc/>
         public override IHttpEngineHeaderList Headers => _headers;
@@ -101,12 +110,30 @@ namespace Sisk.Cadente.CoreEngine {
         }
 
         /// <inheritdoc/>
-        public override void Dispose () {
-            if (_outputStream is { } outputStream) {
-                outputStream.Dispose ();
-            }
+        public override void Dispose () => CompleteResponse ( publish: false );
 
-            _context?.CompleteProcessing ();
+        /// <inheritdoc/>
+        protected override void CloseAndPublish () => CompleteResponse ( publish: true );
+
+        private void CompleteResponse ( bool publish ) {
+            try {
+                if (!_httpHostContext.IsAborted) {
+                    if (publish) {
+                        _outputStream?.CompleteForPublication ();
+                        _httpHostContext.PublishResponse ();
+                    }
+                    else {
+                        _outputStream?.Dispose ();
+                    }
+                }
+            }
+            catch (IOException exception) when (publish) {
+                _httpHostContext.Abort ();
+                throw WrappedCompatibleNetworkStream.GetWrappedException ( exception, state: 10 );
+            }
+            finally {
+                _context?.CompleteProcessing ();
+            }
         }
     }
 }
