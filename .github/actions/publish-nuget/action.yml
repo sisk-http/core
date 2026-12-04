@@ -53,7 +53,8 @@ runs:
       run: |
         set -euo pipefail
         mkdir -p "$ARTIFACTS"
-        args=(pack "$PROJECT" -c Release -o "$ARTIFACTS" --nologo -p:ContinuousIntegrationBuild=true)
+        # 2026-12-04: Pack must build in a clean checkout; GeneratePackageOnBuild would skip that build.
+        args=(pack "$PROJECT" -c Release -o "$ARTIFACTS" --nologo -p:ContinuousIntegrationBuild=true -p:GeneratePackageOnBuild=false)
         if [ "$SYMBOLS" = "true" ]; then
           # nuget.org only accepts the .snupkg format on its symbol server.
           args+=("-p:SymbolPackageFormat=snupkg")
