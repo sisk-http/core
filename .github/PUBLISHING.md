@@ -78,15 +78,23 @@ Each workflow delegates to the shared composite action at
 1. packs the project in `Release`;
 2. verifies that exactly one `.nupkg` was produced and that it belongs to the
    expected package id;
-3. requests the short-lived API key through `NuGet/login@v1`;
-4. pushes the package to `https://api.nuget.org/v3/index.json`.
+3. restores that exact `.nupkg` in an isolated consumer for each target
+   framework, with the remaining dependencies coming from NuGet.org. It checks
+   the packaged assembly against the project and rejects missing or older
+   Sisk assembly dependencies. The INI reader also reads a real INI file and
+   verifies the applied configuration;
+4. requests the short-lived API key through `NuGet/login@v1`;
+5. pushes the package to `https://api.nuget.org/v3/index.json`.
 
 For the packages that ship symbols, the action also pushes the `.snupkg` on its
 own. The package push already uploads it, but it skips the symbol package when
 the `.nupkg` was a duplicate, so the extra push lets a re-run repair a run that
 failed after the package upload.
 
-Use the `dry-run` input to pack and verify without publishing.
+Use the `dry-run` input to pack and verify without publishing. For a release
+with multiple packages, wait until each dependency can be restored from
+NuGet.org before starting its dependent workflow; the validator does not use
+project references to satisfy package dependencies.
 
 ### Symbols
 

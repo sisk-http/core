@@ -20,6 +20,9 @@ inputs:
     description: .NET SDK version used to build the package.
     required: false
     default: '11.0.x'
+  smoke-test:
+    description: Optional C# entry point for the isolated package consumer.
+    required: false
   dry-run:
     description: Pack and verify the package without publishing it.
     required: false
@@ -126,6 +129,15 @@ runs:
           echo "package-version=$version"
           echo "symbol-path=$symbol"
         } >> "$GITHUB_OUTPUT"
+
+    - name: Validate the packaged assemblies
+      shell: bash
+      env:
+        VERIFIER: ${{ github.action_path }}/ValidatePackage.cs
+        PROJECT: ${{ inputs.project }}
+        PACKAGE_PATH: ${{ steps.verify.outputs.package-path }}
+        SMOKE_TEST: ${{ inputs.smoke-test }}
+      run: dotnet run --file "$VERIFIER" -- "$PROJECT" "$PACKAGE_PATH" "$SMOKE_TEST"
 
     - name: NuGet login
       id: login
