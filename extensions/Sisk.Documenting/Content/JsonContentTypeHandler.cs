@@ -76,20 +76,23 @@ public class JsonContentTypeHandler : IExampleBodyTypeHandler, IExampleParameter
     /// <param name="serializerOptions">The JSON serializer options.</param>
     public JsonContentTypeHandler ( IJsonTypeInfoResolver typeResolver, JsonSerializerOptions serializerOptions ) {
         _jsoptions = new JsonOptions () {
-            SerializerContext = serializerOptions,
+            SerializerContext = new JsonOptionsSerializerContext ( typeResolver, serializerOptions ),
             DocumentationProvider = XmlDocumentationProvider
         };
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="JsonContentTypeHandler"/> class with the specified serializer options and a default type resolver.
+    /// Initializes a new instance of the <see cref="JsonContentTypeHandler"/> class with the specified serializer options.
+    /// Uses the options' <see cref="JsonSerializerOptions.TypeInfoResolver"/> when set; otherwise, uses the default type resolver.
     /// </summary>
     /// <param name="serializerOptions">The JSON serializer options.</param>
     [RequiresDynamicCode ( "This method calls the JsonSerializerOptions.Default, which requires dynamic code." )]
     [RequiresUnreferencedCode ( "This method calls the JsonSerializerOptions.Default, which requires unreferenced code." )]
     public JsonContentTypeHandler ( JsonSerializerOptions serializerOptions ) {
         _jsoptions = new JsonOptions () {
-            SerializerContext = serializerOptions,
+            SerializerContext = serializerOptions.TypeInfoResolver is { } resolver
+                ? new JsonOptionsSerializerContext ( resolver, serializerOptions )
+                : new JsonOptionsSerializerContext ( serializerOptions ),
             DocumentationProvider = XmlDocumentationProvider
         };
     }
