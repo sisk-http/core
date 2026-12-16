@@ -40,17 +40,28 @@ sealed class WrappedCompatibleNetworkStream ( Stream inner ) : Stream {
         try {
             return _s.Read ( buffer, offset, count );
         }
-        catch (ChunkParseException chunkEx) {
-            // Malformed chunk body = protocol violation → 400, not a network disconnect
-            throw new Sisk.Core.Http.HttpRequestException ( chunkEx.Message, chunkEx );
-        }
-        catch (EndOfStreamException eosEx) {
-            throw new Sisk.Core.Http.HttpRequestException ( eosEx.Message, eosEx );
-        }
-        catch (IOException ioex) {
-            throw GetWrappedException ( ioex, 11 );
+        catch (IOException ex) {
+            throw WrapReadException ( ex );
         }
     }
+
+    public override Task<int> ReadAsync ( byte [] buffer, int offset, int count, CancellationToken cancellationToken ) {
+        return ReadAsync ( buffer.AsMemory ( offset, count ), cancellationToken ).AsTask ();
+    }
+
+    public override async ValueTask<int> ReadAsync ( Memory<byte> buffer, CancellationToken cancellationToken = default ) {
+        try {
+            return await _s.ReadAsync ( buffer, cancellationToken ).ConfigureAwait ( false );
+        }
+        catch (IOException ex) {
+            throw WrapReadException ( ex );
+        }
+    }
+
+    private static Exception WrapReadException ( IOException exception ) => exception switch {
+        ChunkParseException or EndOfStreamException => new Sisk.Core.Http.HttpRequestException ( exception.Message, exception ),
+        _ => GetWrappedException ( exception, 11 )
+    };
 
     public override long Seek ( long offset, SeekOrigin origin ) {
         try {

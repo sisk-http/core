@@ -146,7 +146,7 @@ public sealed class HttpHostContext {
         _connection = connection;
         _host = host;
 
-        Request = new HttpRequest ( baseRequest, _connection.networkStream );
+        Request = new HttpRequest ( baseRequest, _connection.networkStream, client );
         Response = new HttpResponse ( this, _connection.networkStream );
     }
 
@@ -157,6 +157,7 @@ public sealed class HttpHostContext {
 
         bool wasExpectationSent = false;
         private readonly Stream _networkStream;
+        private readonly HttpHostClient _client;
         internal HttpRequestStream? _requestStream;
         private HttpRequestBase _baseRequest;
         internal EndableStream? _readingStream;
@@ -240,10 +241,12 @@ public sealed class HttpHostContext {
                 false => _requestStream
             };
 
+            _readingStream.Client = _client;
             return _readingStream;
         }
 
-        internal HttpRequest ( HttpRequestBase request, Stream networkStream ) {
+        internal HttpRequest ( HttpRequestBase request, Stream networkStream, HttpHostClient client ) {
+            _client = client;
             _baseRequest = request;
             _networkStream = networkStream;
         }
@@ -358,6 +361,9 @@ public sealed class HttpHostContext {
         /// <param name="content">The response body bytes to write.</param>
         /// <param name="cancellationToken">A token used to cancel the write operation.</param>
         public ValueTask WriteInlineContentAsync ( ReadOnlyMemory<byte> content, CancellationToken cancellationToken = default ) {
+            if (cancellationToken.IsCancellationRequested)
+                return ValueTask.FromCanceled ( cancellationToken );
+
             PrepareResponseStream ( chunked: false );
             _session.ResponseHeadersAlreadySent = true;
             _session.PendingResponseStream = null;

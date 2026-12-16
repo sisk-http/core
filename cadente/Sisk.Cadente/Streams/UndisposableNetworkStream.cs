@@ -83,6 +83,9 @@ sealed class UndisposableNetworkStream : Stream {
     }
 
     public override ValueTask WriteAsync ( ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default ) {
+        if (cancellationToken.IsCancellationRequested)
+            return ValueTask.FromCanceled ( cancellationToken );
+
         if (pendingHeaderLength > 0) {
             if (pendingHeaderLength + buffer.Length <= responseBuffer.Length) {
                 buffer.CopyTo ( responseBuffer [ pendingHeaderLength.. ] );

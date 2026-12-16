@@ -34,15 +34,7 @@ sealed class DisconnectAwareStream : Stream {
         try {
             baseStream.Flush ();
         }
-        catch (IOException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (SocketException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (ObjectDisposedException) {
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) {
             MarkDisconnected ();
             throw;
         }
@@ -52,15 +44,7 @@ sealed class DisconnectAwareStream : Stream {
         try {
             await baseStream.FlushAsync ( cancellationToken ).ConfigureAwait ( false );
         }
-        catch (IOException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (SocketException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (ObjectDisposedException) {
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) {
             MarkDisconnected ();
             throw;
         }
@@ -71,15 +55,7 @@ sealed class DisconnectAwareStream : Stream {
             int read = baseStream.Read ( buffer, offset, count );
             return CompleteRead ( read, count );
         }
-        catch (IOException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (SocketException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (ObjectDisposedException) {
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) {
             MarkDisconnected ();
             throw;
         }
@@ -90,15 +66,7 @@ sealed class DisconnectAwareStream : Stream {
             int read = baseStream.Read ( buffer );
             return CompleteRead ( read, buffer.Length );
         }
-        catch (IOException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (SocketException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (ObjectDisposedException) {
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) {
             MarkDisconnected ();
             throw;
         }
@@ -113,15 +81,7 @@ sealed class DisconnectAwareStream : Stream {
             int read = await baseStream.ReadAsync ( buffer, cancellationToken ).ConfigureAwait ( false );
             return CompleteRead ( read, buffer.Length );
         }
-        catch (IOException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (SocketException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (ObjectDisposedException) {
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) {
             MarkDisconnected ();
             throw;
         }
@@ -143,15 +103,7 @@ sealed class DisconnectAwareStream : Stream {
         try {
             baseStream.Write ( buffer );
         }
-        catch (IOException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (SocketException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (ObjectDisposedException) {
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) {
             MarkDisconnected ();
             throw;
         }
@@ -165,15 +117,7 @@ sealed class DisconnectAwareStream : Stream {
         try {
             await baseStream.WriteAsync ( buffer, cancellationToken ).ConfigureAwait ( false );
         }
-        catch (IOException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (SocketException) {
-            MarkDisconnected ();
-            throw;
-        }
-        catch (ObjectDisposedException) {
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) {
             MarkDisconnected ();
             throw;
         }
@@ -199,7 +143,7 @@ sealed class DisconnectAwareStream : Stream {
         return read;
     }
 
-    private void MarkDisconnected () {
+    internal void MarkDisconnected () {
         if (disconnectCts.IsCancellationRequested) {
             return;
         }
@@ -209,7 +153,8 @@ sealed class DisconnectAwareStream : Stream {
         }
         catch (ObjectDisposedException) {
         }
-        catch (AggregateException) {
+        catch (AggregateException ex) {
+            Logger.LogInformation ( $"Disconnect callback failed: {ex}" );
         }
     }
 }

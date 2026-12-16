@@ -404,6 +404,74 @@ public sealed class CadenteSecurityTests {
         StringAssert.StartsWith ( response, "HTTP/1.1 200 OK" );
     }
 
+    [DataTestMethod]
+    [DataRow ( "Content-Length: 5", "Hi" )]
+    [DataRow ( "Transfer-Encoding: chunked", "1\r" )]
+    [DataRow ( "Transfer-Encoding: chunked", "1\r\nA\r" )]
+    [DataRow ( "Transfer-Encoding: chunked", "0\r\nX-Test: value\r" )]
+    public async Task BodyDrainTimeout_ClosesConnectionWithStalledBody ( string framing, string bodyPrefix ) {
+        int port = GetFreePort ();
+        using var host = new HttpHost ( new IPEndPoint ( IPAddress.Loopback, port ) ) {
+            Handler = new ContextInvocationHandler ()
+        };
+        host.TimeoutManager.BodyDrainTimeout = HeaderTimeout;
+        host.TimeoutManager.ClientReadTimeout = TimeSpan.FromSeconds ( 10 );
+        host.Start ();
+
+        using var client = new TcpClient ();
+        using var ioCts = new CancellationTokenSource ( CloseWaitTimeout );
+        await client.ConnectAsync ( IPAddress.Loopback, port, ioCts.Token );
+        await using var stream = client.GetStream ();
+        byte [] requestBytes = Encoding.ASCII.GetBytes (
+            $"POST / HTTP/1.1\r\nHost: localhost:{port}\r\n{framing}\r\n\r\n{bodyPrefix}" );
+        await stream.WriteAsync ( requestBytes, ioCts.Token );
+
+        string response = await ReadHeadersAsync ( stream, ioCts.Token );
+        StringAssert.StartsWith ( response, "HTTP/1.1 200 OK" );
+        Assert.IsTrue ( await WaitUntilClosedAsync ( stream, CloseWaitTimeout ),
+            "A stalled body must be bounded by BodyDrainTimeout, not ClientReadTimeout." );
+    }
+
+    [DataTestMethod]
+    [DataRow ( "Content-Length: 1", "", "A", "A" )]
+    [DataRow ( "Transfer-Encoding: chunked", "1\r", "\nA\r\n0\r\n\r\n", "A" )]
+    [DataRow ( "Transfer-Encoding: chunked", "1\r\nA\r", "\n0\r\n\r\n", "A" )]
+    [DataRow ( "Transfer-Encoding: chunked", "0\r\nX-Test: value\r", "\n\r\n", "" )]
+    public async Task BodyRead_CallerCancellationDoesNotDisconnectAndCanResume ( string framing, string bodyPrefix, string bodySuffix, string expectedBody ) {
+        int port = GetFreePort ();
+        using var readCancellation = new CancellationTokenSource ();
+        var handler = new CanceledBodyReadHandler ( readCancellation.Token );
+        using var host = new HttpHost ( new IPEndPoint ( IPAddress.Loopback, port ) ) {
+            Handler = handler
+        };
+        host.TimeoutManager.ClientReadTimeout = TimeSpan.FromSeconds ( 10 );
+        host.Start ();
+
+        using var client = new TcpClient ();
+        using var ioCts = new CancellationTokenSource ( CloseWaitTimeout );
+        await client.ConnectAsync ( IPAddress.Loopback, port, ioCts.Token );
+        await using var stream = client.GetStream ();
+        byte [] requestBytes = Encoding.ASCII.GetBytes (
+            $"POST / HTTP/1.1\r\nHost: localhost:{port}\r\n{framing}\r\n\r\n{bodyPrefix}" );
+        await stream.WriteAsync ( requestBytes, ioCts.Token );
+
+        try {
+            await handler.ReadPending.Task.WaitAsync ( CloseWaitTimeout );
+            readCancellation.Cancel ();
+            bool disconnected = await handler.Canceled.Task.WaitAsync ( CloseWaitTimeout );
+            Assert.IsFalse ( disconnected, "Canceling a caller's read must not signal a client disconnect." );
+
+            await stream.WriteAsync ( Encoding.ASCII.GetBytes ( bodySuffix ), ioCts.Token );
+            handler.Resume.TrySetResult ( true );
+            string body = await handler.Body.Task.WaitAsync ( CloseWaitTimeout );
+            Assert.AreEqual ( expectedBody, body );
+            StringAssert.StartsWith ( await ReadHeadersAsync ( stream, ioCts.Token ), "HTTP/1.1 200 OK" );
+        }
+        finally {
+            handler.Resume.TrySetResult ( true );
+        }
+    }
+
     private static int GetFreePort () {
         using var listener = new TcpListener ( IPAddress.Loopback, 0 );
         listener.Start ();
@@ -447,6 +515,41 @@ public sealed class CadenteSecurityTests {
         }
         catch (ObjectDisposedException) {
             return true;
+        }
+    }
+
+    private sealed class CanceledBodyReadHandler ( CancellationToken cancellationToken ) : HttpHostHandler {
+        public TaskCompletionSource<bool> ReadPending { get; } = new ( TaskCreationOptions.RunContinuationsAsynchronously );
+        public TaskCompletionSource<bool> Canceled { get; } = new ( TaskCreationOptions.RunContinuationsAsynchronously );
+        public TaskCompletionSource<bool> Resume { get; } = new ( TaskCreationOptions.RunContinuationsAsynchronously );
+        public TaskCompletionSource<string> Body { get; } = new ( TaskCreationOptions.RunContinuationsAsynchronously );
+
+        public override async Task OnContextCreatedAsync ( HttpHost host, HttpHostContext context ) {
+            Stream body = context.Request.GetRequestStream ();
+            using var captured = new MemoryStream ();
+            byte [] buffer = new byte [ 16 ];
+
+            try {
+                while (true) {
+                    ValueTask<int> pendingRead = body.ReadAsync ( buffer.AsMemory (), cancellationToken );
+                    if (!pendingRead.IsCompleted)
+                        ReadPending.TrySetResult ( true );
+
+                    int read = await pendingRead;
+                    if (read == 0)
+                        break;
+
+                    captured.Write ( buffer, 0, read );
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+                Canceled.TrySetResult ( context.Client.DisconnectToken.IsCancellationRequested );
+                await Resume.Task;
+                await body.CopyToAsync ( captured );
+                Body.TrySetResult ( Encoding.ASCII.GetString ( captured.ToArray () ) );
+            }
+
+            context.Response.Headers.Set ( new HttpHeader ( "Content-Length", "0" ) );
         }
     }
 

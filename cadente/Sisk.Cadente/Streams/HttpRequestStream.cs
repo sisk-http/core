@@ -12,10 +12,10 @@ using Sisk.Cadente.HttpSerializer;
 namespace Sisk.Cadente.Streams;
 
 internal sealed class HttpRequestStream : EndableStream {
-    private Stream s;
-    private HttpRequestBase baseRequest;
-    long read = 0;
-    int bufferPosition = 0;
+    private readonly Stream s;
+    private readonly HttpRequestBase baseRequest;
+    private long read;
+    private int bufferPosition;
 
     internal int ConsumedBufferedBytes => bufferPosition;
 
@@ -39,54 +39,53 @@ internal sealed class HttpRequestStream : EndableStream {
     }
 
     public override int Read ( byte [] buffer, int offset, int count ) {
-        if (IsEnded) {
+        int length = GetReadLength ( count );
+        if (length == 0)
             return 0;
-        }
 
-        if (baseRequest.ContentLength > 0 && read >= baseRequest.ContentLength) {
-            FinishReading ();
-            return 0;
-        }
-
-        int bufferRead = ReadFromBuffer ( buffer, offset, count );
-        if (bufferRead > 0) {
-            read += bufferRead;
-            return bufferRead;
-        }
-        else {
-            if (baseRequest.ContentLength > 0) {
-                count = (int) Math.Min ( count, baseRequest.ContentLength - read );
-            }
-
-            int streamRead = s.Read ( buffer, offset, count );
-            if (streamRead == 0 && baseRequest.ContentLength > 0 && read < baseRequest.ContentLength)
-                throw new EndOfStreamException ( SR.HttpRequestStream_UnexpectedEndOfBody );
-            read += streamRead;
-            return streamRead;
-        }
+        int buffered = ReadFromBuffer ( buffer.AsSpan ( offset, length ) );
+        return CompleteRead ( buffered > 0 ? buffered : s.Read ( buffer, offset, length ) );
     }
 
-    int ReadFromBuffer ( byte [] buffer, int offset, int count ) {
-        ReadOnlySpan<byte> internalSpan = baseRequest.BufferedContent.Span;
-        int remainingInBuffer = internalSpan.Length - bufferPosition;
-        if (remainingInBuffer <= 0) {
+    public override async ValueTask<int> ReadAsync ( Memory<byte> buffer, CancellationToken cancellationToken = default ) {
+        cancellationToken.ThrowIfCancellationRequested ();
+        int length = GetReadLength ( buffer.Length );
+        if (length == 0)
             return 0;
-        }
 
-        if (baseRequest.ContentLength > 0) {
-            long remainingByLength = baseRequest.ContentLength - read;
-            if (remainingByLength <= 0) {
-                return 0;
-            }
-            if (remainingInBuffer > remainingByLength) {
-                remainingInBuffer = (int) remainingByLength;
-            }
-        }
+        buffer = buffer [ ..length ];
+        int buffered = ReadFromBuffer ( buffer.Span );
+        if (buffered > 0)
+            return CompleteRead ( buffered );
 
-        int toCopy = Math.Min ( count, remainingInBuffer );
-        internalSpan.Slice ( bufferPosition, toCopy ).CopyTo ( buffer.AsSpan ( offset, toCopy ) );
-        bufferPosition += toCopy;
-        return toCopy;
+        int count = await s.ReadAsync ( buffer, cancellationToken ).ConfigureAwait ( false );
+        return CompleteRead ( count );
+    }
+
+    private int GetReadLength ( int count ) {
+        if (baseRequest.ContentLength > 0)
+            return (int) Math.Min ( count, baseRequest.ContentLength - read );
+
+        return count;
+    }
+
+    private int ReadFromBuffer ( Span<byte> destination ) {
+        ReadOnlySpan<byte> available = baseRequest.BufferedContent.Span [ bufferPosition.. ];
+        int count = Math.Min ( destination.Length, available.Length );
+        available [ ..count ].CopyTo ( destination );
+        bufferPosition += count;
+        return count;
+    }
+
+    private int CompleteRead ( int count ) {
+        if (count == 0 && baseRequest.ContentLength > 0)
+            throw new EndOfStreamException ( SR.HttpRequestStream_UnexpectedEndOfBody );
+
+        read += count;
+        if (baseRequest.ContentLength > 0 && read == baseRequest.ContentLength)
+            FinishReading ();
+
+        return count;
     }
 
     public override long Seek ( long offset, SeekOrigin origin ) {

@@ -37,13 +37,28 @@ public sealed class HttpHostClient {
     /// </summary>
     public object? State { get; set; }
 
+    private readonly CancellationToken disconnectToken;
+    internal volatile HttpConnection? ActiveConnection;
+    internal volatile bool ObservationRequested;
+
     /// <summary>
-    /// Gets a token that raises whether the HTTP client was disconnected.
+    /// Gets a token shared by requests on this connection and canceled when Cadente detects a disconnect.
     /// </summary>
-    public CancellationToken DisconnectToken { get; internal set; }
+    /// <remarks>
+    /// Reading this property during a handler also watches for a TCP reset when no request body remains.
+    /// A send half-close does not prevent a client from receiving the response. Pending input can delay
+    /// detection, so use a separate timeout for work that must be bounded.
+    /// </remarks>
+    public CancellationToken DisconnectToken {
+        get {
+            ObservationRequested = true;
+            ActiveConnection?.ObserveReset ();
+            return disconnectToken;
+        }
+    }
 
     internal HttpHostClient ( IPEndPoint clientEndpoint, CancellationToken cancellation ) {
         ClientEndpoint = clientEndpoint;
-        DisconnectToken = cancellation;
+        disconnectToken = cancellation;
     }
 }

@@ -162,12 +162,13 @@ public sealed class CadentePipeliningTests {
 
     private sealed class PipeliningHandler : HttpHostHandler {
         public override async Task OnContextCreatedAsync ( HttpHost host, HttpHostContext context ) {
+            CancellationToken disconnect = context.Client.DisconnectToken;
             string path = context.Request.Path;
             byte [] body;
 
             if (path is "/body" or "/body-length") {
                 using var bodyBuffer = new MemoryStream ();
-                context.Request.GetRequestStream ().CopyTo ( bodyBuffer );
+                await context.Request.GetRequestStream ().CopyToAsync ( bodyBuffer, disconnect );
                 body = path == "/body"
                     ? Encoding.ASCII.GetBytes ( $"body-{Encoding.ASCII.GetString ( bodyBuffer.ToArray () )}" )
                     : Encoding.ASCII.GetBytes ( $"body-length-{bodyBuffer.Length}" );
@@ -184,7 +185,7 @@ public sealed class CadentePipeliningTests {
             }
 
             context.Response.Headers.Set ( new HttpHeader ( "Content-Length", body.Length.ToString () ) );
-            context.Response.WriteInlineContent ( body );
+            await context.Response.WriteInlineContentAsync ( body, disconnect );
         }
     }
 }

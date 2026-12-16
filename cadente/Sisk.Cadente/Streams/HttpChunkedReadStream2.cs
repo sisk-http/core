@@ -13,11 +13,18 @@ using System.Runtime.CompilerServices;
 namespace Sisk.Cadente.Streams;
 
 sealed class HttpChunkedReadStream2 : EndableStream {
-    Stream _s;
-    byte [] _buffer;
+    private readonly Stream _s;
+    private byte [] _buffer;
 
-    int currentBlockSize = -1;
-    int currentBlockRead = 0;
+    private enum MetadataKind {
+        Size,
+        Terminator,
+        Trailer
+    }
+
+    private MetadataKind metadataKind;
+    private int metadataLength;
+    private int remaining;
 
     private static readonly sbyte [] _hexLookup = new sbyte [ 256 ];
 
@@ -77,107 +84,80 @@ sealed class HttpChunkedReadStream2 : EndableStream {
     }
 
     public override int Read ( byte [] buffer, int offset, int count ) {
-
-        if (IsEnded || currentBlockSize == 0) {
+        if (count == 0)
             return 0;
+
+        while (remaining == 0 && !IsEnded) {
+            ConsumeMetadata ( _s.Read ( _buffer, metadataLength, MetadataReadLength ) );
         }
 
-        if (currentBlockSize == -1) {
-            int headerLength = ReadMetadataLine ();
+        if (IsEnded)
+            return 0;
 
-            if (headerLength < 0)
-                return 0;
-
-            ReadOnlySpan<byte> headerBytes = _buffer.AsSpan ( 0, headerLength );
-
-            if (headerBytes.IsEmpty)
-                throw new ChunkParseException ( SR.HttpChunkedReadStream_EmptyChunkSize );
-
-            int parsedSize;
-            try {
-                parsedSize = ParseHexSize ( headerBytes );
-            }
-            catch (ChunkParseException) {
-                throw;
-            }
-            catch (Exception ex) {
-                throw new ChunkParseException ( SR.HttpChunkedReadStream_MalformedChunkSize, ex );
-            }
-
-            if (parsedSize == 0) {
-                currentBlockSize = 0;
-                ConsumeTrailerSection ();
-                FinishReading ();
-                return 0;
-            }
-
-            if (parsedSize < 0)
-                throw new ChunkParseException ( SR.Format ( SR.HttpChunkedReadStream_NegativeChunkSize, parsedSize ) );
-
-            currentBlockSize = parsedSize;
-            currentBlockRead = 0;
-        }
-
-        var expected = Math.Min ( count, currentBlockSize - currentBlockRead );
-        var read = _s.Read ( buffer, offset, expected );
-
-        currentBlockRead += read;
-
-        if (currentBlockRead == currentBlockSize) {
-            ReadRequiredCrlf ();
-            currentBlockSize = -1;
-            currentBlockRead = 0;
-        }
-
+        int read = _s.Read ( buffer, offset, Math.Min ( count, remaining ) );
+        remaining -= read;
         return read;
     }
 
-    private int ReadMetadataLine () {
-        int ptr = 0;
+    public override async ValueTask<int> ReadAsync ( Memory<byte> buffer, CancellationToken cancellationToken = default ) {
+        cancellationToken.ThrowIfCancellationRequested ();
+        if (buffer.IsEmpty)
+            return 0;
 
-        while (true) {
-            int b = _s.ReadByte ();
-            if (b == -1) {
-                throw new ChunkParseException ( SR.HttpChunkedReadStream_IncompleteChunkMetadata );
-            }
-
-            if (ptr >= _buffer.Length)
-                throw new ChunkParseException ( SR.HttpChunkedReadStream_ChunkMetadataTooLong );
-
-            _buffer [ ptr++ ] = (byte) b;
-
-            if (ptr >= 2 && _buffer [ ptr - 2 ] == '\r' && _buffer [ ptr - 1 ] == '\n')
-                return ptr - 2;
-
-            if (b == '\n')
-                throw new ChunkParseException ( SR.HttpChunkedReadStream_ExpectedCrlf );
-        }
-    }
-
-    private void ReadRequiredCrlf () {
-        int read = 0;
-
-        while (read < 2) {
-            int count = _s.Read ( _buffer, read, 2 - read );
-            if (count == 0)
-                throw new ChunkParseException ( SR.HttpChunkedReadStream_IncompleteChunkTerminator );
-
-            read += count;
+        while (remaining == 0 && !IsEnded) {
+            Memory<byte> metadata = _buffer.AsMemory ( metadataLength, MetadataReadLength );
+            int count = await _s.ReadAsync ( metadata, cancellationToken ).ConfigureAwait ( false );
+            ConsumeMetadata ( count );
         }
 
-        if (_buffer [ 0 ] != '\r' || _buffer [ 1 ] != '\n')
-            throw new ChunkParseException ( SR.HttpChunkedReadStream_ExpectedCrlfAfterChunkData );
+        if (IsEnded)
+            return 0;
+
+        // 2026-12-15: Return payload before waiting for CRLF so cancellation cannot hide bytes already read.
+        int length = Math.Min ( buffer.Length, remaining );
+        int read = await _s.ReadAsync ( buffer [ ..length ], cancellationToken ).ConfigureAwait ( false );
+        remaining -= read;
+        return read;
     }
 
-    private void ConsumeTrailerSection () {
-        while (true) {
-            int trailerLineLength = ReadMetadataLine ();
-            if (trailerLineLength < 0)
-                throw new ChunkParseException ( SR.HttpChunkedReadStream_IncompleteTrailerSection );
+    private int MetadataReadLength => metadataKind == MetadataKind.Terminator ? 2 - metadataLength : 1;
 
-            if (trailerLineLength == 0)
+    private void ConsumeMetadata ( int count ) {
+        if (count == 0) {
+            throw new ChunkParseException ( metadataKind == MetadataKind.Terminator
+                ? SR.HttpChunkedReadStream_IncompleteChunkTerminator
+                : SR.HttpChunkedReadStream_IncompleteChunkMetadata );
+        }
+
+        metadataLength += count;
+        if (metadataKind == MetadataKind.Terminator) {
+            if (metadataLength < 2)
                 return;
+            if (_buffer [ 0 ] != '\r' || _buffer [ 1 ] != '\n')
+                throw new ChunkParseException ( SR.HttpChunkedReadStream_ExpectedCrlfAfterChunkData );
+
+            metadataLength = 0;
+            metadataKind = MetadataKind.Size;
+            return;
         }
+
+        if (_buffer [ metadataLength - 1 ] != '\n') {
+            if (metadataLength >= _buffer.Length)
+                throw new ChunkParseException ( SR.HttpChunkedReadStream_ChunkMetadataTooLong );
+            return;
+        }
+        if (metadataLength < 2 || _buffer [ metadataLength - 2 ] != '\r')
+            throw new ChunkParseException ( SR.HttpChunkedReadStream_ExpectedCrlf );
+
+        int lineLength = metadataLength - 2;
+        if (metadataKind == MetadataKind.Size) {
+            remaining = ParseHexSize ( _buffer.AsSpan ( 0, lineLength ) );
+            metadataKind = remaining == 0 ? MetadataKind.Trailer : MetadataKind.Terminator;
+        }
+        else if (lineLength == 0) {
+            FinishReading ();
+        }
+        metadataLength = 0;
     }
 
     public override long Seek ( long offset, SeekOrigin origin ) {

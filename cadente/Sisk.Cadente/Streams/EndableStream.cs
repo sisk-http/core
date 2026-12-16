@@ -15,10 +15,19 @@ abstract class EndableStream : Stream {
     volatile bool _ended = false;
 
     public bool IsEnded => _ended;
+    internal HttpHostClient? Client { get; set; }
 
     protected void FinishReading () {
         _ended = true;
+        if (Client is { ObservationRequested: true } client)
+            client.ActiveConnection?.ObserveReset ();
     }
+
+    public sealed override Task<int> ReadAsync ( byte [] buffer, int offset, int count, CancellationToken cancellationToken ) {
+        return ReadAsync ( buffer.AsMemory ( offset, count ), cancellationToken ).AsTask ();
+    }
+
+    public abstract override ValueTask<int> ReadAsync ( Memory<byte> buffer, CancellationToken cancellationToken = default );
 
     public async Task<bool> DrainAsync ( CancellationToken cancellation ) {
 
@@ -29,7 +38,7 @@ abstract class EndableStream : Stream {
                     return true;
                 }
 
-                int read = await ReadAsync ( discardBuffer, 0, discardBuffer.Length, cancellation );
+                int read = await ReadAsync ( discardBuffer.AsMemory (), cancellation ).ConfigureAwait ( false );
                 if (read == 0) {
                     return true;
                 }

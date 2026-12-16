@@ -8,8 +8,8 @@
 // Repository:  https://github.com/sisk-http/core
 
 using System.Buffers;
-using System.Net;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using Sisk.Cadente.HttpSerializer;
 using Sisk.Cadente.Streams;
@@ -19,7 +19,12 @@ namespace Sisk.Cadente;
 
 sealed class HttpConnection : IDisposable, IAsyncDisposable {
     private readonly HttpHost _host;
-    private readonly IPEndPoint _endpoint;
+    private readonly Socket _socket;
+    private readonly DisconnectAwareStream _transport;
+    private readonly Lock _observationLock = new ();
+    private HttpHostContext.HttpRequest? _activeRequest;
+    private CancellationTokenSource? _stopObservation;
+    private Task? _observation;
     private readonly HttpHostClient _client;
     private bool disposedValue;
     private int headerParsingTimeout;
@@ -37,10 +42,11 @@ sealed class HttpConnection : IDisposable, IAsyncDisposable {
     internal static readonly HttpHeader ConnectionCloseHeader = new HttpHeader ( HttpHeaderName.Connection, "close" );
     internal static readonly HttpHeader EmptyContentLengthHeader = new HttpHeader ( HttpHeaderName.ContentLength, "0" );
 
-    public HttpConnection ( HttpHostClient client, Stream connectionStream, HttpHost host, IPEndPoint endpoint ) {
+    public HttpConnection ( HttpHostClient client, DisconnectAwareStream connectionStream, HttpHost host, Socket socket ) {
         _client = client;
         _host = host;
-        _endpoint = endpoint;
+        _socket = socket;
+        _transport = connectionStream;
         headerParsingTimeout = (int) host.TimeoutManager.HeaderParsingTimeout.TotalMilliseconds;
 
         requestPool = MemoryPool<byte>.Shared.Rent ( RESERVED_BUFFER_SIZE );
@@ -48,6 +54,65 @@ sealed class HttpConnection : IDisposable, IAsyncDisposable {
         outputPool = MemoryPool<byte>.Shared.Rent ( RESERVED_BUFFER_SIZE );
 
         networkStream = new BufferedConnectionStream ( connectionStream, outputPool.Memory );
+    }
+
+    internal void ObserveReset () {
+        lock (_observationLock) {
+            if (_observation is not null || _activeRequest is not { } request)
+                return;
+
+            if (request.HasBody && request._readingStream is not { IsEnded: true })
+                return;
+
+            _stopObservation = new CancellationTokenSource ();
+            _observation = ObserveResetAsync ( _stopObservation.Token );
+        }
+    }
+
+    private async Task ObserveResetAsync ( CancellationToken cancellationToken ) {
+        try {
+            // 2026-12-15: Peek once. Data belongs to the next request; FIN still permits a response.
+            await _socket.ReceiveAsync ( new byte [ 1 ], SocketFlags.Peek, cancellationToken ).ConfigureAwait ( false );
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+        }
+        catch (ObjectDisposedException) {
+        }
+        catch (SocketException ex) {
+            if (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted or SocketError.NetworkReset) {
+                // 2026-12-15: A synchronous socket error must not invoke user callbacks under the observation lock.
+                await Task.CompletedTask.ConfigureAwait ( ConfigureAwaitOptions.ForceYielding );
+                _transport.MarkDisconnected ();
+            }
+        }
+    }
+
+    private async ValueTask InvokeHandlerAsync ( HttpHostContext context ) {
+        lock (_observationLock) {
+            _activeRequest = context.Request;
+        }
+        _client.ActiveConnection = this;
+        try {
+            if (_client.ObservationRequested)
+                ObserveReset ();
+
+            await _host.InvokeContextCreated ( context ).ConfigureAwait ( false );
+        }
+        finally {
+            _client.ActiveConnection = null;
+            lock (_observationLock) {
+                _activeRequest = null;
+            }
+
+            if (_stopObservation is { } stop) {
+                using (stop) {
+                    stop.Cancel ();
+                    await _observation!.ConfigureAwait ( false );
+                }
+                _stopObservation = null;
+                _observation = null;
+            }
+        }
     }
 
     [MethodImpl ( MethodImplOptions.AggressiveOptimization )]
@@ -75,7 +140,7 @@ sealed class HttpConnection : IDisposable, IAsyncDisposable {
             }
 
             HttpHostContext managedSession = new HttpHostContext ( _host, this, nextRequest, _client );
-            await _host.InvokeContextCreated ( managedSession ).ConfigureAwait ( false );
+            await InvokeHandlerAsync ( managedSession ).ConfigureAwait ( false );
 
             if (managedSession.IsAborted) {
                 managedSession.Request._readingStream?.Dispose ();
@@ -125,6 +190,7 @@ sealed class HttpConnection : IDisposable, IAsyncDisposable {
 
                     if (!await requestStream.DrainAsync ( ct.Token )) {
                         // drain timed out, close connection
+                        requestStream.Dispose ();
                         Logger.LogInformation ( $"body drained: closed on ct" );
                         return HttpConnectionState.ConnectionClosed;
                     }

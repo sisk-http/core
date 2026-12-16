@@ -405,7 +405,7 @@ public sealed class HttpHost : IDisposable {
             IPEndPoint clientEndpoint = (IPEndPoint) client.RemoteEndPoint!;
 
             using CancellationTokenSource disconnectCts = new ();
-            connectionStream = new DisconnectAwareStream ( connectionStream, disconnectCts );
+            var transport = new DisconnectAwareStream ( connectionStream, disconnectCts );
             HttpHostClient hostClient = new ( clientEndpoint, disconnectCts.Token );
 
             if (sslStream is not null) {
@@ -414,7 +414,7 @@ public sealed class HttpHost : IDisposable {
             }
 
             // await using para dispose correto
-            await using HttpConnection connection = new ( hostClient, connectionStream, this, clientEndpoint );
+            await using HttpConnection connection = new ( hostClient, transport, this, client );
 
             Logger.LogInformation ( $"call OnClientConnectedAsync" );
             await Handler.OnClientConnectedAsync ( this, hostClient ).ConfigureAwait ( false );
@@ -428,7 +428,7 @@ public sealed class HttpHost : IDisposable {
             }
             finally {
                 Logger.LogInformation ( $"call OnClientDisconnectedAsync" );
-                disconnectCts.Cancel ();
+                transport.MarkDisconnected ();
                 await Handler.OnClientDisconnectedAsync ( this, hostClient ).ConfigureAwait ( false );
             }
         }

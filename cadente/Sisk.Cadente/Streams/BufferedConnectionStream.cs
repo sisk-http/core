@@ -35,6 +35,7 @@ sealed class BufferedConnectionStream : Stream {
     }
 
     public override async Task FlushAsync ( CancellationToken cancellationToken ) {
+        cancellationToken.ThrowIfCancellationRequested ();
         await WritePendingBytesAsync ( cancellationToken ).ConfigureAwait ( false );
         await baseStream.FlushAsync ( cancellationToken ).ConfigureAwait ( false );
     }
@@ -95,6 +96,9 @@ sealed class BufferedConnectionStream : Stream {
     }
 
     public override ValueTask WriteAsync ( ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default ) {
+        if (cancellationToken.IsCancellationRequested)
+            return ValueTask.FromCanceled ( cancellationToken );
+
         if (bufferedWriteLength + buffer.Length <= writeBuffer.Length) {
             buffer.CopyTo ( writeBuffer [ bufferedWriteLength.. ] );
             bufferedWriteLength += buffer.Length;
