@@ -50,6 +50,7 @@ public sealed class FileMonitoringStore : IMonitoringStore {
     /// <inheritdoc/>
     public async Task SaveAsync ( MonitoringSnapshot snapshot, CancellationToken cancellationToken = default ) {
         PathHelper.EnsureFileDirectoryExistance ( FilePath );
+        RemoveStaleTemporaryFiles ();
 
         string temporaryFile = $"{FilePath}.{Guid.NewGuid ():N}.tmp";
         try {
@@ -68,6 +69,40 @@ public sealed class FileMonitoringStore : IMonitoringStore {
             catch (UnauthorizedAccessException) {
             }
             throw;
+        }
+    }
+
+    private void RemoveStaleTemporaryFiles () {
+        string? directory = Path.GetDirectoryName ( FilePath );
+        if (directory is null)
+            return;
+
+        string prefix = Path.GetFileName ( FilePath ) + ".";
+        // 2026-12-16: Give concurrent saves an hour before treating their files as abandoned.
+        DateTime cutoff = DateTime.UtcNow.AddHours ( -1 );
+        try {
+            foreach (string path in Directory.EnumerateFiles ( directory, "*.tmp" )) {
+                string name = Path.GetFileName ( path );
+                if (!name.StartsWith ( prefix, StringComparison.Ordinal ) ||
+                    !name.EndsWith ( ".tmp", StringComparison.Ordinal ) ||
+                    name.Length != prefix.Length + 32 + ".tmp".Length ||
+                    !Guid.TryParseExact ( name.AsSpan ( prefix.Length, 32 ), "N", out _ )) {
+                    continue;
+                }
+
+                try {
+                    if (File.GetLastWriteTimeUtc ( path ) < cutoff)
+                        File.Delete ( path );
+                }
+                catch (IOException) {
+                }
+                catch (UnauthorizedAccessException) {
+                }
+            }
+        }
+        catch (IOException) {
+        }
+        catch (UnauthorizedAccessException) {
         }
     }
 
