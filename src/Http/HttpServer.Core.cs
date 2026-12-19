@@ -147,6 +147,13 @@ public partial class HttpServer {
     }
 
     [MethodImpl ( MethodImplOptions.AggressiveInlining )]
+    private static bool StatusAllowResponseContent ( int statusCode ) {
+        // RFC 9110: 6.4.1 (204) and 15.4.5 (304) forbid a response body; sending one
+        // desynchronizes keep-alive connections that don't expect it after those statuses.
+        return statusCode is not (204 or 304);
+    }
+
+    [MethodImpl ( MethodImplOptions.AggressiveInlining )]
     private void UnbindRouters () {
         for (int i = 0; i < ServerConfiguration.ListeningHosts.Count; i++) {
             var lh = ServerConfiguration.ListeningHosts [ i ];
@@ -407,8 +414,11 @@ public partial class HttpServer {
                 baseResponse.KeepAlive = false;
             }
 
-            if (!MethodAllowResponseContent ( baseRequest.HttpMethod ) || request.streamingEntity is { }) {
-                // do not send content on unallowed HTTP methods neither when the requests was streaming content
+            if (!MethodAllowResponseContent ( baseRequest.HttpMethod )
+                || !StatusAllowResponseContent ( baseResponse.StatusCode )
+                || request.streamingEntity is { }) {
+                // do not send content on unallowed HTTP methods, on statuses that cannot carry a body
+                // (204/304), neither when the requests was streaming content
                 ;
             }
             else if (servedContent is ByteArrayContent barrayContent) {

@@ -291,6 +291,10 @@ public sealed class HttpHostContext {
             try {
                 PrepareResponseStream ( chunked );
 
+                if (StatusForbidsResponseBody ( StatusCode )) {
+                    return GetNoBodyResponseStreamAsync ();
+                }
+
                 if (chunked)
                     return GetResponseStreamAsyncCore ( chunked: true );
 
@@ -314,6 +318,12 @@ public sealed class HttpHostContext {
             }
         }
 
+        private async Task<Stream> GetNoBodyResponseStreamAsync () {
+            await _session.WriteHttpResponseHeadersAsync ().ConfigureAwait ( false );
+            headersSent = true;
+            return Stream.Null;
+        }
+
         private async Task<Stream> GetResponseStreamAsyncCore ( bool chunked ) {
             await _session.WriteHttpResponseHeadersAsync ().ConfigureAwait ( false );
             headersSent = true;
@@ -326,6 +336,12 @@ public sealed class HttpHostContext {
 
         internal Stream GetResponseStream ( bool chunked = false ) {
             PrepareResponseStream ( chunked );
+
+            if (StatusForbidsResponseBody ( StatusCode )) {
+                _session.WriteHttpResponseHeaders ();
+                headersSent = true;
+                return Stream.Null;
+            }
 
             if (chunked || StatusCode == 101 && IsUpgradeResponse ()) {
                 _session.WriteHttpResponseHeaders ();
@@ -351,6 +367,9 @@ public sealed class HttpHostContext {
         /// <param name="content">The response body bytes to write.</param>
         public void WriteInlineContent ( ReadOnlySpan<byte> content ) {
             PrepareResponseStream ( chunked: false );
+            if (StatusForbidsResponseBody ( StatusCode )) {
+                content = ReadOnlySpan<byte>.Empty;
+            }
             _session.WriteHttpResponse ( content );
             headersSent = true;
         }
@@ -365,6 +384,9 @@ public sealed class HttpHostContext {
                 return ValueTask.FromCanceled ( cancellationToken );
 
             PrepareResponseStream ( chunked: false );
+            if (StatusForbidsResponseBody ( StatusCode )) {
+                content = ReadOnlyMemory<byte>.Empty;
+            }
             _session.ResponseHeadersAlreadySent = true;
             _session.PendingResponseStream = null;
             headersSent = true;
@@ -390,7 +412,13 @@ public sealed class HttpHostContext {
                 throw new InvalidOperationException ( SR.HttpHostContext_HeadersAlreadySent );
             }
 
-            if (chunked) {
+            if (StatusForbidsResponseBody ( StatusCode )) {
+                // RFC 9110: 6.4.1 (204) and 15.4.5 (304) forbid a response body; sending one
+                // desynchronizes keep-alive connections that don't expect it after those statuses.
+                Headers.Remove ( HttpHeaderName.ContentLength );
+                Headers.Remove ( HttpHeaderName.TransferEncoding );
+            }
+            else if (chunked) {
                 Headers.Set ( new HttpHeader ( HttpHeaderName.TransferEncoding, "chunked" ) );
                 Headers.Remove ( HttpHeaderName.ContentLength );
             }
@@ -401,6 +429,11 @@ public sealed class HttpHostContext {
                     throw new InvalidOperationException ( SR.HttpHostContext_ContentLengthRequired );
                 }
             }
+        }
+
+        [MethodImpl ( MethodImplOptions.AggressiveInlining )]
+        private static bool StatusForbidsResponseBody ( int statusCode ) {
+            return statusCode is 204 or 304;
         }
 
         private Stream CreateOutputStream ( bool chunked ) {
