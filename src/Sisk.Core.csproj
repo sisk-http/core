@@ -104,6 +104,12 @@
 		<EditorConfigFiles Remove=".\.editorconfig" />
 	</ItemGroup>
 	
+	<ItemGroup>
+		<AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+			<_Parameter1>Sisk.Cadente.CoreEngine</_Parameter1>
+		</AssemblyAttribute>
+	</ItemGroup>
+
 	<!-- global imports -->
 	<ItemGroup>
 		<Using Include="System" />
