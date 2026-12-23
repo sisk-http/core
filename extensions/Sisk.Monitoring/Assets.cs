@@ -860,28 +860,157 @@ internal class Assets {
             fill: var(--border);
         }
 
+        .issue-detail {
+            --issue-text-small: 0.875rem;
+            --issue-text-body: 1rem;
+            --issue-line-height: 1.5;
+        }
+
+        .issue-detail .content-header h1 {
+            font-size: 1.75rem;
+            line-height: 1.2;
+            overflow-wrap: anywhere;
+        }
+
+        .issue-detail .content-header .description {
+            font-size: var(--issue-text-body);
+            overflow-wrap: anywhere;
+        }
+
+        .issue-detail .back-link,
+        .issue-detail .toolbar-btn {
+            font-size: var(--issue-text-body);
+            font-weight: 600;
+            line-height: var(--issue-line-height);
+        }
+
+        .issue-detail .issue-meta,
+        .issue-detail .card-label {
+            font-size: var(--issue-text-small);
+        }
+
+        .issue-detail .card-label {
+            text-transform: none;
+            letter-spacing: normal;
+        }
+
+        .issue-detail .card-value,
+        .issue-detail .section h2 {
+            font-size: 1.25rem;
+            font-weight: 600;
+            line-height: 1.3;
+            overflow-wrap: anywhere;
+        }
+
+        .issue-detail .issue-trend {
+            max-width: 100%;
+        }
+
         .issue-occurrence {
             margin-bottom: 0.75rem;
         }
 
         .issue-occurrence summary {
             cursor: pointer;
-            font-size: 0.85rem;
+            font-size: var(--issue-text-body);
             font-weight: 600;
+            line-height: var(--issue-line-height);
+            overflow-wrap: anywhere;
         }
 
-        .issue-occurrence summary .issue-meta {
-            margin-left: 0.6rem;
+        .issue-occurrence summary time {
+            margin-right: 0.5rem;
+            color: var(--text-muted);
+            font-size: var(--issue-text-small);
+            font-weight: 400;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        .issue-occurrence .group-title {
+            color: var(--text-primary);
+            font-size: var(--issue-text-body);
         }
 
         .issue-stack {
             margin: 0.75rem 0;
             padding: 0.75rem 1rem;
             max-height: 40vh;
+            font-size: var(--issue-text-body);
+            line-height: var(--issue-line-height);
         }
 
         .issue-section {
             margin-bottom: 0.75rem;
+        }
+
+        .issue-section .http-table {
+            font-size: var(--issue-text-body);
+            line-height: var(--issue-line-height);
+        }
+
+        .issue-section .http-table th {
+            font-size: var(--issue-text-small);
+        }
+
+        .issue-section .http-table:not(.issue-logs-table) td {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+
+        .issue-logs-table td {
+            text-align: left;
+            vertical-align: top;
+        }
+
+        .issue-logs-table td:first-child,
+        .issue-logs-table td:nth-child(2) {
+            width: 1%;
+        }
+
+        .issue-logs-table td:first-child {
+            color: var(--text-muted);
+            font-size: var(--issue-text-small);
+        }
+
+        .issue-logs-table td:last-child {
+            white-space: normal;
+        }
+
+        .issue-logs-table .monospaced {
+            font-family: var(--font-mono);
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        .issue-logs-table :is(.badge-info, .badge-warn, .badge-error, .badge-debug, .badge-unknown) {
+            display: inline-block;
+            padding: 0.1rem 0.5rem;
+            border-radius: 999px;
+            background: color-mix(in srgb, var(--badge-accent) 14%, var(--surface));
+            color: color-mix(in srgb, var(--badge-accent) 70%, var(--text-primary));
+            font-size: var(--issue-text-small);
+            font-weight: 600;
+        }
+
+        .issue-logs-table .badge-info {
+            --badge-accent: var(--accent);
+        }
+
+        .issue-logs-table .badge-warn {
+            --badge-accent: var(--warning);
+        }
+
+        .issue-logs-table .badge-error {
+            --badge-accent: var(--danger);
+        }
+
+        .issue-logs-table .badge-debug {
+            --badge-accent: var(--log-token-4-text);
+        }
+
+        .issue-logs-table .badge-unknown {
+            --badge-accent: var(--text-muted);
         }
 
         .meters-grid {
@@ -1234,6 +1363,11 @@ internal class Assets {
                 grid-template-columns: 1fr;
             }
 
+            .issue-logs-table td:first-child {
+                width: 32%;
+                white-space: normal;
+            }
+
             .theme-switcher {
                 margin-top: 1.5rem;
             }
@@ -1389,9 +1523,9 @@ internal class Assets {
 
                 container.innerHTML = '';
 
-                if (!readings.length) {
+                if (!readings.length || !series.length) {
                     container.classList.add('meter-chart-empty');
-                    container.textContent = 'No data';
+                    container.textContent = readings.length ? 'All series are zero' : 'No data';
                     return;
                 }
 
@@ -1697,7 +1831,10 @@ internal class Assets {
                     ...Object.fromEntries(reading.values.map((value, index) => [`s${index}`, value]))
                 }));
 
-                const summary = series.length <= 1
+                const showZeros = card.hasAttribute('data-show-zeros');
+                const details = payload.details ?? [];
+                const zeros = details.filter(item => item.hidden);
+                const summary = series.length === 1 && !zeros.length
                     ? `<span class="card-value meter-current-value">${escapeHtml(formatValue(series[0]?.summary))}</span>`
                     : series.map(item => `
                         <span class="health-chart-legend-item">
@@ -1719,7 +1856,27 @@ internal class Assets {
                         button.setAttribute('aria-pressed', selected ? 'true' : 'false');
                     });
 
-                    target.querySelector('.meter-summary').innerHTML = summary;
+                    const legend = target.querySelector('.meter-summary');
+                    legend.innerHTML = summary;
+                    if (zeros.length) {
+                        const toggle = document.createElement('button');
+                        toggle.type = 'button';
+                        toggle.className = 'toolbar-btn';
+                        toggle.textContent = showZeros ? 'Hide zeros' : `Show zeros (${zeros.length})`;
+                        toggle.addEventListener('click', () => {
+                            card.toggleAttribute('data-show-zeros');
+                            renderMeter(card);
+                        });
+                        legend.appendChild(toggle);
+                        if (showZeros) {
+                            zeros.forEach(item => {
+                                const entry = document.createElement('span');
+                                entry.textContent = `${item.name || payload.label} ${item.summary}`;
+                                legend.appendChild(entry);
+                            });
+                        }
+                    }
+
                     renderHealthChart(chart, readings, {
                         series,
                         scaleMin,
@@ -1733,19 +1890,12 @@ internal class Assets {
 
                 if (targets.length > 1) {
                     const summaryLabel = { Sum: 'Total', Average: 'Average', Maximum: 'Peak', Last: 'Latest' }[payload.aggregation];
-                    const rows = series.map(item => {
-                        const seriesValues = readings.map(reading => reading[item.key]).filter(value => value !== null);
-                        const cells = [
-                            item.label,
-                            formatValue(item.summary),
-                            formatValue(seriesValues.length ? Math.min(...seriesValues) : null),
-                            formatValue(seriesValues.length ? Math.max(...seriesValues) : null)
-                        ];
-
-                        return `<tr>${cells.map(cell => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`;
+                    const rows = details.filter(item => showZeros || !item.hidden).map(item => {
+                        const cells = [item.name || payload.label, item.summary, item.minimum, item.maximum];
+                        return `<tr>${cells.map(cell => `<td>${escapeHtml(cell ?? '-')}</td>`).join('')}</tr>`;
                     }).join('');
 
-                    overlay.querySelector('[data-meter-stats]').innerHTML =
+                    overlay.querySelector('[data-meter-stats]').innerHTML = !rows ? '' :
                         `<table class="http-table"><thead><tr><th>Series</th><th>${summaryLabel}</th><th>Min</th><th>Max</th></tr></thead><tbody>${rows}</tbody></table>`;
                 }
             }
@@ -1759,7 +1909,7 @@ internal class Assets {
                 const separator = metersEndpoint.includes('?') ? '&' : '?';
 
                 new Set(cards.map(card => card.getAttribute('data-selected-period'))).forEach(period => {
-                    fetchJson(`${metersEndpoint}${separator}period=${encodeURIComponent(period)}`)
+                    fetchJson(`${metersEndpoint}${separator}period=${encodeURIComponent(period)}&view=chart`)
                         .then(payload => {
                             if (!Array.isArray(payload)) {
                                 return;

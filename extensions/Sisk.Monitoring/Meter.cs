@@ -362,7 +362,10 @@ internal sealed record MeterPayload (
     string Period,
     MeterAxisPayload Axis,
     MeterSeriesPayload [] Series,
-    MeterReadingPayload [] Readings );
+    MeterReadingPayload [] Readings,
+    [property: JsonIgnore ( Condition = JsonIgnoreCondition.WhenWritingNull )] MeterSeriesStats []? Details );
+
+internal sealed record MeterSeriesStats ( string Name, string? Summary, string? Minimum, string? Maximum, bool Hidden );
 
 internal sealed record MeterAxisPayload ( double Minimum, double Maximum, string [] Ticks );
 

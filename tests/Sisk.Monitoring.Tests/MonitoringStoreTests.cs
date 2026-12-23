@@ -473,6 +473,82 @@ public sealed class MonitoringStoreTests {
         server.HttpServer.Stop ();
     }
 
+    [TestMethod]
+    public async Task ErrorDiagnostics_FlowFromAsyncRouteToErrorHandlerAndStayWithTheirRequest () {
+        int port = GetFreePort ();
+        using var server = HttpServer.CreateBuilder ()
+            .UseListeningPort ( $"http://127.0.0.1:{port}/" )
+            .UseConfiguration ( configuration => {
+                configuration.ThrowExceptions = false;
+                configuration.AccessLogsStream = null;
+                configuration.ErrorsLogsStream = null;
+            } )
+            .UseRouter ( router => {
+                router.MapGet ( "/<name>", async Task<HttpResponse> ( HttpRequest request ) => {
+                    await Task.Yield ();
+                    MonitoringIssueContext.AppendErrorMetadata ( "Request path", request.Path );
+                    MonitoringIssueContext.AppendErrorLog ( $"Start for {request.Path}" );
+                    MonitoringIssueContext.AppendErrorLog ( $"Attempt failed for {request.Path}", MonitoringIssueContextLogLevel.Error );
+                    MonitoringIssueContext.AppendErrorLog ( $"End for {request.Path}" );
+                    throw new InvalidOperationException ();
+                } );
+                router.CallbackErrorHandler = ( exception, context ) => {
+                    var issue = new MonitoringIssueContext ( exception, context );
+                    string diagnostics = string.Join ( "\n", issue.Sections.Select ( section => $"{section.Title}: {section.Contents}" ) );
+                    return new HttpResponse ( diagnostics );
+                };
+            } )
+            .Build ();
+
+        server.Start ( verbose: false, preventHault: false );
+
+        using var client = new HttpClient {
+            BaseAddress = new Uri ( $"http://127.0.0.1:{port}/" ),
+            Timeout = TimeSpan.FromSeconds ( 3 )
+        };
+        string [] diagnostics = await Task.WhenAll ( client.GetStringAsync ( "/first" ), client.GetStringAsync ( "/second" ) );
+
+        StringAssert.Contains ( diagnostics [ 0 ], "Metadata:" );
+        StringAssert.Contains ( diagnostics [ 0 ], ">/first</td>" );
+        int start = diagnostics [ 0 ].IndexOf ( "Start for /first", StringComparison.Ordinal );
+        int failed = diagnostics [ 0 ].IndexOf ( "Attempt failed for /first", StringComparison.Ordinal );
+        int end = diagnostics [ 0 ].IndexOf ( "End for /first", StringComparison.Ordinal );
+        Assert.IsTrue ( start >= 0 && start < failed && failed < end );
+        Assert.IsFalse ( diagnostics [ 0 ].Contains ( "/second" ) );
+        StringAssert.Contains ( diagnostics [ 1 ], "Metadata:" );
+        StringAssert.Contains ( diagnostics [ 1 ], ">/second</td>" );
+        StringAssert.Contains ( diagnostics [ 1 ], "End for /second" );
+        Assert.IsFalse ( diagnostics [ 1 ].Contains ( "/first" ) );
+    }
+
+    [TestMethod]
+    public void RefreshingIncidentLogsPreservesItsTimestampAndCount () {
+        var store = new MemoryMonitoringStore ( null );
+        var console = new RefreshableErrorConsole ();
+        using var monitor = new ApplicationMonitor { Store = store, ErrorConsole = console };
+
+        MonitoringIssueContext.AppendErrorLog ( "Refresh test start" );
+        var refresh = console.Record ( new InvalidOperationException ( "early failure" ) );
+        Assert.IsTrue ( monitor.FlushStore () );
+        var initial = store.Saved!.Issues!.Single ();
+        string ReadLogs ( MonitoringIssueSnapshot issue ) => issue.Occurrences.Single ().Sections.Single ( section => section.Title == "Logs" ).Html;
+        StringAssert.Contains ( ReadLogs ( initial ), "Refresh test start" );
+        Assert.IsFalse ( ReadLogs ( initial ).Contains ( "Refresh test end", StringComparison.Ordinal ) );
+
+        MonitoringIssueContext.AppendErrorLog ( "Refresh test end" );
+        refresh ();
+        Assert.IsTrue ( monitor.FlushStore () );
+        var updated = store.Saved!.Issues!.Single ();
+        Assert.AreEqual ( 1, updated.Count );
+        Assert.AreEqual ( 1, updated.Trend.Sum ( reading => reading.Count ) );
+        Assert.AreEqual ( initial.Occurrences.Single ().Timestamp, updated.Occurrences.Single ().Timestamp );
+        StringAssert.Contains ( ReadLogs ( updated ), "Refresh test end" );
+    }
+
+    sealed class RefreshableErrorConsole : MonitoringErrorConsole {
+        public Action Record ( Exception exception ) => WriteExceptionWithLogRefresh ( new MonitoringIssueContext ( exception ) );
+    }
+
     sealed class SectionErrorConsole : MonitoringErrorConsole {
 
         protected override void OnException ( Exception exception, HttpContext? context ) {

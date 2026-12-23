@@ -365,6 +365,200 @@ public sealed class MonitoringBuilderExtensionsTests {
         }
     }
 
+    [DataTestMethod]
+    [DataRow ( 8 )]
+    [DataRow ( 9 )]
+    public async Task UseMonitoring_ChartFiltersZeroSeriesOnlyAboveEight ( int seriesCount ) {
+        int port = GetFreePort ();
+        string [] names = Enumerable.Range ( 1, seriesCount ).Select ( index => $"Series {index}" ).ToArray ();
+        var meter = new Meter { Series = names };
+        meter.Increment ( names [ 0 ], 3 );
+        meter.Increment ( names [ 1 ], 1 );
+
+        using var server = CreateBuilder ( port )
+            .UseMonitoring ( "/monitoring", monitor => {
+                monitor.CredentialValidator = _ => ValueTask.FromResult ( true );
+                monitor.CaptureMeter ( new MonitoringDefinition<Meter> ( "Test", meter ) );
+            } )
+            .Build ();
+
+        server.Start ( verbose: false, preventHault: false );
+
+        using var client = new HttpClient {
+            BaseAddress = new Uri ( $"http://127.0.0.1:{port}/" ),
+            Timeout = TimeSpan.FromSeconds ( 3 )
+        };
+
+        using HttpResponseMessage response = await client.SendAsync ( CreateAuthorizedRequest ( "/monitoring/meters/data?view=chart" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode );
+        using JsonDocument payload = JsonDocument.Parse ( await response.Content.ReadAsStringAsync () );
+        JsonElement result = payload.RootElement.EnumerateArray ().Single ();
+        string? [] actualNames = result.GetProperty ( "series" ).EnumerateArray ()
+            .Select ( series => series.GetProperty ( "name" ).GetString () )
+            .ToArray ();
+        string [] expectedNames = seriesCount > 8
+            ? names [ ..2 ]
+            : [ ..names [ ..5 ], "Others" ];
+
+        CollectionAssert.AreEqual ( expectedNames, actualNames );
+        if (seriesCount == 8) {
+            Assert.AreEqual ( 0, result.GetProperty ( "series" ) [ 5 ].GetProperty ( "summary" ).GetDouble () );
+        }
+        foreach (JsonElement reading in result.GetProperty ( "readings" ).EnumerateArray ()) {
+            Assert.AreEqual ( expectedNames.Length, reading.GetProperty ( "values" ).GetArrayLength () );
+        }
+    }
+
+    [TestMethod]
+    public async Task UseMonitoring_ChartKeepsZeroSummaryWithNonzeroReadings () {
+        int port = GetFreePort ();
+        DateTime now = DateTime.Now;
+        string [] names = Enumerable.Range ( 1, 9 ).Select ( index => $"Series {index}" ).ToArray ();
+        var meter = new Meter { Series = names };
+        var store = new MemoryMonitoringStore ( new MonitoringSnapshot ( now, [], [
+            new MeterSnapshot ( "Test", [
+                new MeterBucketSnapshot ( now.AddMinutes ( -5 ).Ticks / TimeSpan.TicksPerSecond, 4, names [ 0 ] ),
+                new MeterBucketSnapshot ( now.AddMinutes ( -2 ).Ticks / TimeSpan.TicksPerSecond, -4, names [ 0 ] )
+            ] )
+        ], [] ) );
+
+        using var server = CreateBuilder ( port )
+            .UseMonitoring ( "/monitoring", monitor => {
+                monitor.CredentialValidator = _ => ValueTask.FromResult ( true );
+                monitor.Store = store;
+                monitor.CaptureMeter ( new MonitoringDefinition<Meter> ( "Test", meter ) );
+            } )
+            .Build ();
+
+        server.Start ( verbose: false, preventHault: false );
+
+        using var client = new HttpClient {
+            BaseAddress = new Uri ( $"http://127.0.0.1:{port}/" ),
+            Timeout = TimeSpan.FromSeconds ( 3 )
+        };
+
+        using HttpResponseMessage response = await client.SendAsync ( CreateAuthorizedRequest ( "/monitoring/meters/data?view=chart" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode );
+        using JsonDocument payload = JsonDocument.Parse ( await response.Content.ReadAsStringAsync () );
+        JsonElement result = payload.RootElement.EnumerateArray ().Single ();
+        JsonElement [] series = result.GetProperty ( "series" ).EnumerateArray ().ToArray ();
+        JsonElement [] readings = result.GetProperty ( "readings" ).EnumerateArray ().ToArray ();
+
+        Assert.AreEqual ( 1, series.Length );
+        Assert.AreEqual ( names [ 0 ], series [ 0 ].GetProperty ( "name" ).GetString () );
+        Assert.AreEqual ( 0, series [ 0 ].GetProperty ( "summary" ).GetDouble () );
+        Assert.IsTrue ( readings.Any ( reading => reading.GetProperty ( "values" ) [ 0 ].GetDouble () == 4 ) );
+        Assert.IsTrue ( readings.Any ( reading => reading.GetProperty ( "values" ) [ 0 ].GetDouble () == -4 ) );
+    }
+
+    [TestMethod]
+    public async Task UseMonitoring_ChartRanksAndCombinesSeriesWithoutChangingDefaultResponse () {
+        int port = GetFreePort ();
+        string [] names = [ "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Zero A", "Zero B" ];
+        double [] amounts = [ 6, 10, 6, 9, 8, 7, 6 ];
+        var meter = new Meter {
+            Series = names,
+            Axis = new MeterAxis { Format = value => FormattableString.Invariant ( $"{value:0.##} req" ) }
+        };
+        for (int index = 0; index < amounts.Length; index++) {
+            meter.Increment ( names [ index ], amounts [ index ] );
+        }
+
+        using var server = CreateBuilder ( port )
+            .UseMonitoring ( "/monitoring", monitor => {
+                monitor.CredentialValidator = _ => ValueTask.FromResult ( true );
+                monitor.CaptureMeter ( new MonitoringDefinition<Meter> ( "Test", meter ) );
+            } )
+            .Build ();
+
+        server.Start ( verbose: false, preventHault: false );
+
+        using var client = new HttpClient {
+            BaseAddress = new Uri ( $"http://127.0.0.1:{port}/" ),
+            Timeout = TimeSpan.FromSeconds ( 3 )
+        };
+
+        using HttpResponseMessage originalResponse = await client.SendAsync ( CreateAuthorizedRequest ( "/monitoring/meters/data" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, originalResponse.StatusCode );
+        using JsonDocument originalPayload = JsonDocument.Parse ( await originalResponse.Content.ReadAsStringAsync () );
+        JsonElement original = originalPayload.RootElement.EnumerateArray ().Single ();
+        JsonElement [] originalSeries = original.GetProperty ( "series" ).EnumerateArray ().ToArray ();
+        JsonElement [] originalReadings = original.GetProperty ( "readings" ).EnumerateArray ().ToArray ();
+        CollectionAssert.AreEqual ( names, originalSeries.Select ( series => series.GetProperty ( "name" ).GetString () ).ToArray () );
+        foreach (JsonElement reading in originalReadings) {
+            Assert.AreEqual ( names.Length, reading.GetProperty ( "values" ).GetArrayLength () );
+        }
+
+        using HttpResponseMessage chartResponse = await client.SendAsync ( CreateAuthorizedRequest ( "/monitoring/meters/data?view=chart" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, chartResponse.StatusCode );
+        using JsonDocument chartPayload = JsonDocument.Parse ( await chartResponse.Content.ReadAsStringAsync () );
+        JsonElement chart = chartPayload.RootElement.EnumerateArray ().Single ();
+        JsonElement [] chartSeries = chart.GetProperty ( "series" ).EnumerateArray ().ToArray ();
+        JsonElement [] chartReadings = chart.GetProperty ( "readings" ).EnumerateArray ().ToArray ();
+
+        CollectionAssert.AreEqual (
+            new [] { "Second", "Fourth", "Fifth", "Sixth", "First", "Others" },
+            chartSeries.Select ( series => series.GetProperty ( "name" ).GetString () ).ToArray () );
+        CollectionAssert.AreEqual (
+            new double [] { 10, 9, 8, 7, 6, 12 },
+            chartSeries.Select ( series => series.GetProperty ( "summary" ).GetDouble () ).ToArray () );
+        Assert.AreEqual ( "12 req", chartSeries [ 5 ].GetProperty ( "summaryText" ).GetString () );
+        Assert.IsTrue ( chart.GetProperty ( "axis" ).GetProperty ( "maximum" ).GetDouble () >= 12 );
+        Assert.AreEqual ( originalReadings.Length, chartReadings.Length );
+
+        int [] selectedIndexes = [ 1, 3, 4, 5, 0 ];
+        for (int row = 0; row < chartReadings.Length; row++) {
+            JsonElement originalValues = originalReadings [ row ].GetProperty ( "values" );
+            JsonElement chartValues = chartReadings [ row ].GetProperty ( "values" );
+            JsonElement chartTexts = chartReadings [ row ].GetProperty ( "texts" );
+            Assert.AreEqual ( 6, chartValues.GetArrayLength () );
+            Assert.AreEqual ( 6, chartTexts.GetArrayLength () );
+            for (int index = 0; index < 5; index++) {
+                Assert.AreEqual ( originalValues [ selectedIndexes [ index ] ].GetDouble (), chartValues [ index ].GetDouble () );
+            }
+            double others = originalValues [ 2 ].GetDouble () + originalValues [ 6 ].GetDouble ();
+            Assert.AreEqual ( others, chartValues [ 5 ].GetDouble () );
+            Assert.AreEqual ( FormattableString.Invariant ( $"{others:0.##} req" ), chartTexts [ 5 ].GetString () );
+        }
+    }
+
+    [TestMethod]
+    public async Task UseMonitoring_ChartKeepsEmptyNonSumOthersAsNull () {
+        int port = GetFreePort ();
+        string [] names = Enumerable.Range ( 1, 7 ).Select ( index => $"Series {index}" ).ToArray ();
+        var meter = new Meter { Series = names, Aggregation = MeterAggregation.Average };
+        for (int index = 0; index < names.Length; index++) {
+            meter.Increment ( names [ index ], 7 - index );
+        }
+
+        using var server = CreateBuilder ( port )
+            .UseMonitoring ( "/monitoring", monitor => {
+                monitor.CredentialValidator = _ => ValueTask.FromResult ( true );
+                monitor.CaptureMeter ( new MonitoringDefinition<Meter> ( "Test", meter ) );
+            } )
+            .Build ();
+
+        server.Start ( verbose: false, preventHault: false );
+
+        using var client = new HttpClient {
+            BaseAddress = new Uri ( $"http://127.0.0.1:{port}/" ),
+            Timeout = TimeSpan.FromSeconds ( 3 )
+        };
+
+        using HttpResponseMessage response = await client.SendAsync ( CreateAuthorizedRequest ( "/monitoring/meters/data?view=chart" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode );
+        using JsonDocument payload = JsonDocument.Parse ( await response.Content.ReadAsStringAsync () );
+        JsonElement result = payload.RootElement.EnumerateArray ().Single ();
+        JsonElement [] series = result.GetProperty ( "series" ).EnumerateArray ().ToArray ();
+        JsonElement [] readings = result.GetProperty ( "readings" ).EnumerateArray ().ToArray ();
+
+        Assert.AreEqual ( "Others", series [ 5 ].GetProperty ( "name" ).GetString () );
+        Assert.AreEqual ( 3, series [ 5 ].GetProperty ( "summary" ).GetDouble () );
+        Assert.AreEqual ( JsonValueKind.Null, readings [ 0 ].GetProperty ( "values" ) [ 5 ].ValueKind );
+        Assert.AreEqual ( JsonValueKind.Null, readings [ 0 ].GetProperty ( "texts" ) [ 5 ].ValueKind );
+        Assert.AreEqual ( 3, readings [ ^1 ].GetProperty ( "values" ) [ 5 ].GetDouble () );
+    }
+
     [TestMethod]
     public async Task UseMonitoring_RunsRequestHandlersOnMonitoringEndpointsAfterAuthentication () {
         int port = GetFreePort ();

@@ -847,13 +847,15 @@ public class ApplicationMonitor : IDisposable, IAsyncDisposable {
     /// <param name="request">
     /// The incoming HTTP request. The <c>name</c> query parameter selects a single meter. The <c>period</c> query
     /// parameter, such as <c>1h</c> or <c>7d</c>, selects the meters that offer that period; when omitted, each meter
-    /// is read with its first period.
+    /// is read with its first period. Use <c>view=chart</c> to show the five largest period summaries and
+    /// sum the remaining series into <c>Others</c> at each timestamp. Individual statistics remain in <c>details</c>.
     /// </param>
     /// <returns>A <see cref="ValueTask{TResult}"/> yielding an HTTP response with meter data in JSON format.</returns>
     protected virtual ValueTask<HttpResponse> GetMetersDataAsync ( HttpRequest request ) {
         string? requestedName = request.Query [ "name" ].Value;
         string? requestedPeriod = request.Query [ "period" ].Value;
 
+        bool chartView = request.Query [ "view" ].Value == "chart";
         var payload = new List<MeterPayload> ();
 
         foreach (var definition in meters) {
@@ -871,13 +873,22 @@ public class ApplicationMonitor : IDisposable, IAsyncDisposable {
                 continue;
 
             TimeSpan tick = MeterTicks.FirstOrDefault ( item => item >= meter.BucketDuration && period / item <= 120, period / 120 );
-            string [] series = meter.Series.ToArray ();
-            MeterReading [] [] readings = series
-                .Select ( name => meter.Read ( name, period, tick ).ToArray () )
+            MeterSeriesData [] series = meter.Series
+                .Select ( name => new MeterSeriesData (
+                    name,
+                    FiniteOrNull ( meter.Read ( name, period, period ).Single ().Value ),
+                    meter.Read ( name, period, tick ).ToArray () ) )
                 .ToArray ();
+            MeterReading [] timeline = series.FirstOrDefault ()?.Readings ?? [];
+            MeterSeriesStats []? details = null;
+            if (chartView) {
+                bool hideZeros = series.Length > 8;
+                details = series.Select ( item => item.GetStats ( meter.Axis, hideZeros ) ).ToArray ();
+                series = GroupChartSeries ( series.Where ( ( _, index ) => !details [ index ].Hidden ).ToArray () );
+            }
 
-            double [] values = readings
-                .SelectMany ( item => item )
+            double [] values = series
+                .SelectMany ( item => item.Readings )
                 .Select ( reading => reading.Value )
                 .Where ( double.IsFinite )
                 .ToArray ();
@@ -901,22 +912,22 @@ public class ApplicationMonitor : IDisposable, IAsyncDisposable {
                         .Select ( fraction => meter.Axis.Format ( minimum + (fraction * (maximum - minimum)) ) )
                         .ToArray () ),
                 Series: series
-                    .Select ( name => {
-                        double? summary = FiniteOrNull ( meter.Read ( name, period, period ).Single ().Value );
-
-                        return new MeterSeriesPayload ( name, summary, summary is { } value ? meter.Axis.Format ( value ) : null );
-                    } )
+                    .Select ( item => new MeterSeriesPayload (
+                        item.Name,
+                        item.Summary,
+                        item.Summary is { } value ? meter.Axis.Format ( value ) : null ) )
                     .ToArray (),
-                Readings: (readings.FirstOrDefault () ?? [])
+                Readings: timeline
                     .Select ( ( reading, index ) => {
-                        double? [] row = readings.Select ( item => FiniteOrNull ( item [ index ].Value ) ).ToArray ();
+                        double? [] row = series.Select ( item => FiniteOrNull ( item.Readings [ index ].Value ) ).ToArray ();
 
                         return new MeterReadingPayload (
                             reading.Timestamp,
                             row,
                             row.Select ( item => item is { } value ? meter.Axis.Format ( value ) : null ).ToArray () );
                     } )
-                    .ToArray () ) );
+                    .ToArray (),
+                Details: details ) );
         }
 
         string json = JsonSerializer.Serialize ( payload.ToArray (), MeterJsonContext.Default.MeterPayloadArray );
@@ -1517,7 +1528,8 @@ public class ApplicationMonitor : IDisposable, IAsyncDisposable {
     /// <param name="issue">The issue to display.</param>
     /// <returns>A <see cref="ValueTask{TResult}"/> yielding the HTTP response with the issue HTML.</returns>
     protected virtual ValueTask<HttpResponse> GetErrorPageHtmlAsync ( HttpRequest request, MonitoringIssueSnapshot issue ) {
-        var content = new HtmlElement ( "", fragment => {
+        var content = new HtmlElement ( "div", fragment => {
+            fragment.ClassList.Add ( "issue-detail" );
 
             fragment += new HtmlElement ( "a", back => {
                 back.ClassList.Add ( "back-link" );
@@ -1625,8 +1637,11 @@ public class ApplicationMonitor : IDisposable, IAsyncDisposable {
                             details.Attributes [ "open" ] = "";
 
                         details += new HtmlElement ( "summary", summary => {
-                            summary += occurrence.Timestamp.ToString ( "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture );
-                            summary += new HtmlElement ( "span", occurrence.Message ).WithClass ( "issue-meta" );
+                            string timestamp = occurrence.Timestamp.ToString ( "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture );
+                            summary += new HtmlElement ( "time", timestamp )
+                                .WithAttribute ( "datetime", occurrence.Timestamp.ToString ( "O", CultureInfo.InvariantCulture ) );
+                            summary += " ";
+                            summary += new HtmlElement ( "span", occurrence.Message );
                         } );
 
                         if (occurrence.Request is not null)
@@ -1847,6 +1862,51 @@ public class ApplicationMonitor : IDisposable, IAsyncDisposable {
         };
 
         return ((double) period.Ticks / unit).ToString ( "0.###", CultureInfo.InvariantCulture ) + suffix;
+    }
+
+    sealed record MeterSeriesData ( string Name, double? Summary, MeterReading [] Readings ) {
+        public MeterSeriesStats GetStats ( MeterAxis axis, bool hideZeros ) {
+            double? minimum = null;
+            double? maximum = null;
+            foreach (var reading in Readings) {
+                if (!double.IsFinite ( reading.Value ))
+                    continue;
+
+                minimum = Math.Min ( minimum ?? reading.Value, reading.Value );
+                maximum = Math.Max ( maximum ?? reading.Value, reading.Value );
+            }
+
+            return new MeterSeriesStats (
+                Name,
+                Summary is { } summary ? axis.Format ( summary ) : null,
+                minimum is { } min ? axis.Format ( min ) : null,
+                maximum is { } max ? axis.Format ( max ) : null,
+                Hidden: hideZeros && Summary == 0 && minimum is null or 0 && maximum is null or 0 );
+        }
+    }
+
+    static MeterSeriesData [] GroupChartSeries ( MeterSeriesData [] series ) {
+        const int topCount = 5;
+        if (series.Length <= topCount)
+            return series;
+
+        var ranked = series.OrderByDescending ( item => item.Summary ).ToArray ();
+        var others = ranked [ topCount.. ];
+        var readings = others [ 0 ].Readings.Select ( ( reading, index ) => {
+            double? sum = null;
+            foreach (var item in others) {
+                double value = item.Readings [ index ].Value;
+                if (double.IsFinite ( value ))
+                    sum = (sum ?? 0) + value;
+            }
+
+            return new MeterReading ( sum ?? double.NaN, reading.Timestamp );
+        } ).ToArray ();
+
+        double? summary = others.Any ( item => item.Summary is not null )
+            ? FiniteOrNull ( others.Sum ( item => item.Summary ?? 0 ) )
+            : null;
+        return [ .. ranked.Take ( topCount ), new MeterSeriesData ( "Others", summary, readings ) ];
     }
 
     static double? FiniteOrNull ( double value ) {
