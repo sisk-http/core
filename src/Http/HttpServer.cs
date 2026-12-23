@@ -315,7 +315,8 @@ namespace Sisk.Core.Http {
             engine.StartServer ();
 
             if (engine.EventLoopMecanism == Engine.HttpServerEngineContextEventLoopMecanism.UnboundAsyncronousGetContext) {
-                engine.BeginGetContext ( UnboundAsyncListenerCallback, engine );
+                var state = new ListenerState ( engine, listenerCancellation.Token );
+                engine.BeginGetContext ( UnboundAsyncListenerCallback, state );
             }
             else if (engine.EventLoopMecanism == Engine.HttpServerEngineContextEventLoopMecanism.InlineAsyncronousGetContext) {
                 ThreadPool.QueueUserWorkItem ( BoundAsyncListenerEventLoop, engine );
@@ -335,8 +336,8 @@ namespace Sisk.Core.Http {
             }
 
             handler.Stopping ( this );
-            ServerConfiguration.Engine.StopServer ();
             listenerCancellation.Cancel ();
+            ServerConfiguration.Engine.StopServer ();
 
             UnbindRouters ();
             handler.Stopped ( this );

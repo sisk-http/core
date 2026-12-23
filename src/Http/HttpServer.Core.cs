@@ -183,15 +183,25 @@ public partial class HttpServer {
         }
     }
 
+    private sealed record ListenerState ( HttpServerEngine Engine, CancellationToken Token );
+
     private void UnboundAsyncListenerCallback ( IAsyncResult result ) {
-        if (!IsListening)
+        // 2026-12-23: A pending accept can complete after Restart has replaced listenerCancellation.
+        var listener = (ListenerState) result.AsyncState!;
+        if (listener.Token.IsCancellationRequested)
             return;
 
-        HttpServerEngine? engine = result.AsyncState as HttpServerEngine;
-        Debug.Assert ( engine != null );
-
-        engine.BeginGetContext ( UnboundAsyncListenerCallback, engine );
-        HttpServerEngineContext context = engine.EndGetContext ( result );
+        HttpServerEngineContext context;
+        try {
+            listener.Engine.BeginGetContext ( UnboundAsyncListenerCallback, listener );
+            context = listener.Engine.EndGetContext ( result );
+        }
+        catch (InvalidOperationException) when (listener.Token.IsCancellationRequested) {
+            return;
+        }
+        catch (HttpListenerException) when (listener.Token.IsCancellationRequested) {
+            return;
+        }
 
         // BeginGetContext may complete synchronously and run the next callback inline on this thread,
         // before this context is handled. Handling inline would make this request wait for the next one.
