@@ -20,21 +20,24 @@ namespace Sisk.Documenting;
 /// </summary>
 public static class ApiDocumentationBuilderExtensions {
 
-    class ApiDocumentationRouteServerHandler ( ApiGenerationContext context, string routerPath, IApiDocumentationExporter exporter ) : HttpServerHandler {
+    class ApiDocumentationRouteServerHandler ( ApiGenerationContext context, string routerPath, IApiDocumentationExporter exporter, IRequestHandler [] rhandlers ) : HttpServerHandler {
 
         public override int Priority => 100;
 
         public ApiGenerationContext Context { get; } = context;
         public string RouterPath { get; } = routerPath;
         public IApiDocumentationExporter Exporter { get; } = exporter;
+        public IRequestHandler [] RequestHandlers { get; } = rhandlers;
 
         protected override void OnSetupRouter ( Router router ) {
             var documentation = ApiDocumentation.Generate ( router, Context );
 
-            router.MapGet ( RouterPath, request => {
+            router.Map ( new Route ( RouteMethod.Get, RouterPath, ( HttpRequest request ) => {
                 return new HttpResponse () {
                     Content = Exporter.ExportDocumentationContent ( documentation )
                 };
+            } ) {
+                RequestHandlers = RequestHandlers
             } );
         }
     }
@@ -49,9 +52,10 @@ public static class ApiDocumentationBuilderExtensions {
     /// The <see cref="IApiDocumentationExporter"/> used to export the documentation content.
     /// If <see langword="null"/>, a default <see cref="OpenApiExporter"/> is used.
     /// </param>
+    /// <param name="requestHandlers">Optional array of <see cref="IRequestHandler"/> to handle the exporter requests.</param>
     /// <returns>The same <see cref="HttpServerHostContextBuilder"/> instance for method chaining.</returns>
-    public static HttpServerHostContextBuilder UseApiDocumentation ( this HttpServerHostContextBuilder builder, ApiGenerationContext context, string routerPath = "/api/docs", IApiDocumentationExporter? exporter = null ) {
-        builder.UseHandler ( new ApiDocumentationRouteServerHandler ( context, routerPath, exporter ?? new OpenApiExporter () ) );
+    public static HttpServerHostContextBuilder UseApiDocumentation ( this HttpServerHostContextBuilder builder, ApiGenerationContext context, string routerPath = "/api/docs", IApiDocumentationExporter? exporter = null, IRequestHandler []? requestHandlers = null ) {
+        builder.UseHandler ( new ApiDocumentationRouteServerHandler ( context, routerPath, exporter ?? new OpenApiExporter (), requestHandlers ?? [] ) );
         return builder;
     }
 
