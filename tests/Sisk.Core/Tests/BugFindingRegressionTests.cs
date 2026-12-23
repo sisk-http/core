@@ -24,6 +24,48 @@ namespace tests.Tests;
 public sealed class BugFindingRegressionTests {
 
     [TestMethod]
+    public void ListeningHostDuplicatePortsDoNotCancelOut () {
+        var port = new ListeningPort ( 8080 );
+        var repeated = new ListeningHost ( port, port );
+        var empty = new ListeningHost ();
+
+        Assert.AreNotEqual ( repeated, empty );
+        Assert.AreNotEqual ( repeated.GetHashCode (), empty.GetHashCode () );
+    }
+
+    [TestMethod]
+    public void ListeningHostEqualityIgnoresPortOrder () {
+        var first = new ListeningPort ( 8080 );
+        var second = new ListeningPort ( 8081 );
+        var forward = new ListeningHost ( first, second );
+        var reverse = new ListeningHost ( second, first );
+
+        Assert.AreEqual ( forward, reverse );
+        Assert.AreEqual ( forward.GetHashCode (), reverse.GetHashCode () );
+    }
+
+    [TestMethod]
+    public void ListeningHostEqualityDistinguishesPortsAndTheirCounts () {
+        var first = new ListeningPort ( 8080 );
+        var second = new ListeningPort ( 8081 );
+
+        Assert.AreNotEqual ( new ListeningHost ( first ), new ListeningHost ( second ) );
+        Assert.AreNotEqual ( new ListeningHost ( first, first, second ), new ListeningHost ( first, second, second ) );
+    }
+
+    [TestMethod]
+    public void ListeningHostRepositoryAcceptsEmptyHostAfterDuplicatePorts () {
+        var port = new ListeningPort ( 8080 );
+        var repository = new ListeningHostRepository ();
+        repository.Add ( new ListeningHost ( port, port ) );
+
+        var empty = new ListeningHost ();
+        Assert.IsFalse ( repository.Contains ( empty ) );
+        repository.Add ( empty );
+        Assert.AreEqual ( 2, repository.Count );
+    }
+
+    [TestMethod]
     public async Task MapOptionsRegisteredAfterAnotherMethodIsExecuted () {
         using var host = TestHost.Start ( r => {
             r.MapGet ( "/both", ( HttpRequest req ) => new HttpResponse ( "get" ) );
