@@ -7,6 +7,7 @@
 // File name:   BugFindingRegressionTests.cs
 // Repository:  https://github.com/sisk-http/core
 
+using System.Collections.Specialized;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -635,6 +636,113 @@ public sealed class BugFindingRegressionTests {
 
         StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://localhost:{port}/app/x" ) ), "\r\n\r\na" );
         StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://localhost:{port}/application/x" ) ), "\r\n\r\nb" );
+    }
+
+    [TestMethod]
+    public void RegexRouteUnnamedGroupDoesNotLeakNumericParameter () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, @"^/files/([a-z]+)$", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/files/abc", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 0, match.Parameters.Count );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteMixedUnnamedAndNamedGroupsOnlyExposeNamed () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, @"^/pair/([a-z]+)/(?<name>[a-z]+)$", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/pair/foo/bar", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 1, match.Parameters.Count );
+        Assert.AreEqual ( "bar", match.Parameters [ "name" ] );
+        Assert.IsNull ( match.Parameters [ "1" ] );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteUnanchoredMatchDoesNotLeakGroupZero () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, "/admin", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/x/admin/y", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 0, match.Parameters.Count );
+        Assert.IsNull ( match.Parameters [ "0" ] );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteNamedGroupsAreExposedAsParameters () {
+        var router = new Router ();
+
+        var idRoute = new RegexRoute ( RouteMethod.Get, @"^/users/(?<id>\d+)$", req => new HttpResponse () );
+        RouteMatch idMatch = idRoute.Match ( "/users/42", router );
+
+        Assert.IsTrue ( idMatch.Success );
+        Assert.IsNotNull ( idMatch.Parameters );
+        Assert.AreEqual ( "42", idMatch.Parameters [ "id" ] );
+        AssertNoNumericParameterKeys ( idMatch.Parameters );
+
+        var namedRoute = new RegexRoute ( RouteMethod.Get, @"^/x/(?<a>[a-z]+)/y/(?<b>[a-z]+)$", req => new HttpResponse () );
+        RouteMatch namedMatch = namedRoute.Match ( "/x/foo/y/bar", router );
+
+        Assert.IsTrue ( namedMatch.Success );
+        Assert.IsNotNull ( namedMatch.Parameters );
+        Assert.AreEqual ( "foo", namedMatch.Parameters [ "a" ] );
+        Assert.AreEqual ( "bar", namedMatch.Parameters [ "b" ] );
+        AssertNoNumericParameterKeys ( namedMatch.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteUnnamedGroupAtCoincidentalIndexDoesNotLeak () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, @"^/([a-z]+)$", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/abc", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 0, match.Parameters.Count );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task RegexRouteUnnamedGroupsDoNotLeakOverHttp ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => {
+                r.Map ( new RegexRoute ( RouteMethod.Get, @"^/files/([a-z]+)$", req => new HttpResponse ( string.Join ( ",", req.RouteParameters.Keys ) ) ) );
+                r.Map ( new RegexRoute ( RouteMethod.Get, @"^/users/(?<id>\d+)$", req => new HttpResponse ( req.RouteParameters [ "id" ].GetString () ) ) );
+            },
+            config => {
+                config.ErrorsLogsStream = null;
+                config.AccessLogsStream = null;
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        string unnamedKeys = await client.GetStringAsync ( "files/abc" );
+        Assert.AreEqual ( "", unnamedKeys );
+        Assert.IsFalse ( unnamedKeys.Split ( ',', StringSplitOptions.RemoveEmptyEntries ).Any ( key => key.All ( char.IsDigit ) ), unnamedKeys );
+
+        Assert.AreEqual ( "42", await client.GetStringAsync ( "users/42" ) );
+    }
+
+    private static void AssertNoNumericParameterKeys ( NameValueCollection parameters ) {
+        foreach (string? key in parameters.AllKeys) {
+            Assert.IsFalse ( key is { Length: > 0 } && key.All ( char.IsDigit ), $"Unexpected numeric route parameter key '{key}'." );
+        }
     }
 
     private static async Task<string> SendRawGetAsync ( Uri uri ) {
