@@ -349,6 +349,172 @@ public sealed class RouteMatchingTests {
         Assert.AreEqual ( HttpStatusCode.OK, ( await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Options, "m" ) ) ).StatusCode );
     }
 
+    static string? GetAllowHeader ( HttpResponseMessage response ) {
+        if (response.Headers.TryGetValues ( "Allow", out var values ))
+            return string.Join ( ", ", values );
+
+        if (response.Content.Headers.TryGetValues ( "Allow", out var contentValues ))
+            return string.Join ( ", ", contentValues );
+
+        return null;
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task MethodNotAllowedIncludesAllowForGetOnlyRoute ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => r.MapGet ( "/get-only", ( HttpRequest req ) => new HttpResponse ( "ok" ) ),
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var response = await client.PostAsync ( "get-only", null );
+
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, response.StatusCode );
+        // HEAD is advertised for GET routes, mirroring the router's method matching.
+        Assert.AreEqual ( "GET, HEAD", GetAllowHeader ( response ) );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task MethodNotAllowedIncludesAllowForCombinedAndUnionRoutes ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => {
+                r.Map ( RouteMethod.Get | RouteMethod.Post, "/get-post", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                r.MapGet ( "/union", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                r.MapPost ( "/union", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var combinedResponse = await client.DeleteAsync ( "get-post" );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, combinedResponse.StatusCode );
+        Assert.AreEqual ( "GET, POST, HEAD", GetAllowHeader ( combinedResponse ) );
+
+        using var unionResponse = await client.DeleteAsync ( "union" );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, unionResponse.StatusCode );
+        Assert.AreEqual ( "GET, POST, HEAD", GetAllowHeader ( unionResponse ) );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task SyntheticOptionsIncludesAllowForGetOnlyRoute ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => r.MapGet ( "/get-only", ( HttpRequest req ) => new HttpResponse ( "ok" ) ),
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var response = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Options, "get-only" ) );
+
+        Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode );
+        Assert.AreEqual ( "GET, HEAD", GetAllowHeader ( response ) );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task AnyAndExplicitOptionsRoutesExecuteHandlerWithoutSyntheticAllow ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => {
+                r.MapAny ( "/any", ( HttpRequest req ) => {
+                    HttpResponse response = new HttpResponse ( "any" );
+                    response.Headers [ "X-Route-Action" ] = "any";
+                    return response;
+                } );
+                r.MapOptions ( "/options-only", ( HttpRequest req ) => {
+                    HttpResponse response = new HttpResponse ( "options" );
+                    response.Headers [ "X-Route-Action" ] = "options";
+                    return response;
+                } );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var anyResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Options, "any" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, anyResponse.StatusCode );
+        Assert.IsTrue ( anyResponse.Headers.TryGetValues ( "X-Route-Action", out var anyValues ) );
+        Assert.AreEqual ( "any", anyValues.Single () );
+        Assert.IsNull ( GetAllowHeader ( anyResponse ) );
+
+        using var optionsResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Options, "options-only" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, optionsResponse.StatusCode );
+        Assert.IsTrue ( optionsResponse.Headers.TryGetValues ( "X-Route-Action", out var optionsValues ) );
+        Assert.AreEqual ( "options", optionsValues.Single () );
+        Assert.IsNull ( GetAllowHeader ( optionsResponse ) );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task CustomMethodNotAllowedAllowIsPreserved ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => {
+                r.MethodNotAllowedErrorHandler = context => {
+                    HttpResponse response = new HttpResponse ( HttpStatusCode.MethodNotAllowed );
+                    if (context.Request.Path.Contains ( "custom" ))
+                        response.Headers.Allow = "CUSTOM";
+                    return response;
+                };
+                r.MapGet ( "/custom-allow", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                r.MapGet ( "/plain", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var customResponse = await client.PostAsync ( "custom-allow", null );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, customResponse.StatusCode );
+        Assert.AreEqual ( "CUSTOM", GetAllowHeader ( customResponse ) );
+
+        using var plainResponse = await client.PostAsync ( "plain", null );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, plainResponse.StatusCode );
+        Assert.AreEqual ( "GET, HEAD", GetAllowHeader ( plainResponse ) );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task DynamicRoutesIncludeAllowInMethodNotAllowedAndSyntheticOptions ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => {
+                r.Map ( new PrefixRoute ( RouteMethod.Post, "/prefix", null, req => new HttpResponse ( "prefix" ), null ) );
+                r.Map ( new RegexRoute ( RouteMethod.Get | RouteMethod.Put, @"^/regex/(?<id>\d+)$", req => new HttpResponse ( "regex" ) ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var prefixResponse = await client.GetAsync ( "prefix/x" );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, prefixResponse.StatusCode );
+        Assert.AreEqual ( "POST", GetAllowHeader ( prefixResponse ) );
+
+        using var prefixOptionsResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Options, "prefix/x" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, prefixOptionsResponse.StatusCode );
+        Assert.AreEqual ( "POST", GetAllowHeader ( prefixOptionsResponse ) );
+
+        using var regexResponse = await client.DeleteAsync ( "regex/42" );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, regexResponse.StatusCode );
+        Assert.AreEqual ( "GET, PUT, HEAD", GetAllowHeader ( regexResponse ) );
+    }
+
     [TestMethod]
     public async Task ForceTrailingSlashRespectsAllowRewrites () {
         using var host = TestHost.Start ( r => {
