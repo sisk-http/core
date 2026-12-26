@@ -111,6 +111,8 @@ public partial class Router {
 
         Route? matchedRoute = null;
         Route? optionsCandidateRoute = null;
+        Route? headFallbackRoute = null;
+        RouteMatch? headFallbackMatch = null;
         RouteMatchResult matchResult = RouteMatchResult.NotMatched;
         Exception? handledException = null;
 
@@ -139,6 +141,15 @@ public partial class Router {
                 continue;
             }
 
+            // An explicit HEAD route must win over the HEAD->GET fallback,
+            // regardless of registration order. Keep the first compatible
+            // GET route as fallback and continue searching for a HEAD route.
+            if (request.Method == HttpMethod.Head && !route.Method.HasFlag ( RouteMethod.Head )) {
+                headFallbackRoute ??= route;
+                headFallbackMatch = pathTest;
+                continue;
+            }
+
             if (pathTest.Parameters is not null) {
                 var keys = pathTest.Parameters.Keys;
 
@@ -161,6 +172,30 @@ public partial class Router {
             matchResult = RouteMatchResult.FullyMatched;
             matchedRoute = route;
             break;
+        }
+
+        if (matchResult != RouteMatchResult.FullyMatched && headFallbackRoute is not null) {
+            matchedRoute = headFallbackRoute;
+            matchResult = RouteMatchResult.FullyMatched;
+
+            if (headFallbackMatch is { Parameters: not null }) {
+                var keys = headFallbackMatch.Parameters.Keys;
+
+                for (int j = 0; j < keys.Count; j++) {
+                    string? name = keys [ j ];
+                    if (string.IsNullOrEmpty ( name ))
+                        continue;
+
+                    string? value = headFallbackMatch.Parameters [ name ];
+                    if (string.IsNullOrEmpty ( value ))
+                        continue;
+
+                    string valueDecoded = HttpUtility.UrlDecode ( value );
+                    request.RouteParameters.SetItemInternal ( name, valueDecoded );
+                }
+
+                request.RouteParameters.MakeReadOnly ();
+            }
         }
 
         if (matchResult == RouteMatchResult.PathMatched && optionsCandidateRoute is not null) {
