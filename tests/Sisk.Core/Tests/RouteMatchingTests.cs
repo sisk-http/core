@@ -490,6 +490,77 @@ public sealed class RouteMatchingTests {
     [TestMethod]
     [DataRow ( false )]
     [DataRow ( true )]
+    public async Task CustomMethodNotAllowedAllowIsOnlyAddedTo405Responses ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => {
+                r.MethodNotAllowedErrorHandler = context => {
+                    if (context.Request.Path.Contains ( "401", StringComparison.Ordinal ))
+                        return new HttpResponse ( HttpStatusCode.Unauthorized ) {
+                            Headers = new () {
+                                WWWAuthenticate = "Bearer"
+                            }
+                        };
+
+                    if (context.Request.Path.Contains ( "403", StringComparison.Ordinal ))
+                        return new HttpResponse ( HttpStatusCode.Forbidden );
+
+                    if (context.Request.Path.Contains ( "404", StringComparison.Ordinal ))
+                        return new HttpResponse ( HttpStatusCode.NotFound );
+
+                    if (context.Request.Path.Contains ( "200", StringComparison.Ordinal ))
+                        return new HttpResponse ( HttpStatusCode.OK );
+
+                    if (context.Request.Path.Contains ( "custom", StringComparison.Ordinal )) {
+                        HttpResponse response = new HttpResponse ( HttpStatusCode.MethodNotAllowed );
+                        response.Headers.Allow = "CUSTOM";
+                        return response;
+                    }
+
+                    return new HttpResponse ( HttpStatusCode.MethodNotAllowed );
+                };
+                r.MapGet ( "/status-401", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                r.MapGet ( "/status-403", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                r.MapGet ( "/status-404", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                r.MapGet ( "/status-200", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                r.MapGet ( "/plain-405", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                r.MapGet ( "/custom-405", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var unauthorizedResponse = await client.PostAsync ( "status-401", null );
+        Assert.AreEqual ( HttpStatusCode.Unauthorized, unauthorizedResponse.StatusCode );
+        Assert.IsTrue ( unauthorizedResponse.Headers.TryGetValues ( "WWW-Authenticate", out var wwwAuthenticateValues ) );
+        Assert.AreEqual ( "Bearer", wwwAuthenticateValues.Single () );
+        Assert.IsNull ( GetAllowHeader ( unauthorizedResponse ) );
+
+        using var forbiddenResponse = await client.PostAsync ( "status-403", null );
+        Assert.AreEqual ( HttpStatusCode.Forbidden, forbiddenResponse.StatusCode );
+        Assert.IsNull ( GetAllowHeader ( forbiddenResponse ) );
+
+        using var notFoundResponse = await client.PostAsync ( "status-404", null );
+        Assert.AreEqual ( HttpStatusCode.NotFound, notFoundResponse.StatusCode );
+        Assert.IsNull ( GetAllowHeader ( notFoundResponse ) );
+
+        using var okResponse = await client.PostAsync ( "status-200", null );
+        Assert.AreEqual ( HttpStatusCode.OK, okResponse.StatusCode );
+        Assert.IsNull ( GetAllowHeader ( okResponse ) );
+
+        using var plainResponse = await client.PostAsync ( "plain-405", null );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, plainResponse.StatusCode );
+        Assert.AreEqual ( "GET, HEAD", GetAllowHeader ( plainResponse ) );
+
+        using var customResponse = await client.PostAsync ( "custom-405", null );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, customResponse.StatusCode );
+        Assert.AreEqual ( "CUSTOM", GetAllowHeader ( customResponse ) );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
     public async Task DynamicRoutesIncludeAllowInMethodNotAllowedAndSyntheticOptions ( bool cadente ) {
         using var host = TestHost.Start (
             r => {

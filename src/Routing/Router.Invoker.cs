@@ -241,7 +241,12 @@ public partial class Router {
                 methodNotAllowedResponse = new HttpResponse ( HttpStatusCode.MethodNotAllowed );
             }
 
-            ApplyAllowHeader ( methodNotAllowedResponse, allowedMethods );
+            // Only 405 responses must advertise Allow (RFC 9110 §15.5.6); a custom handler
+            // returning another status may deliberately not reveal allowed methods.
+            if (methodNotAllowedResponse.Status.StatusCode == (int) HttpStatusCode.MethodNotAllowed) {
+                ApplyAllowHeader ( methodNotAllowedResponse, allowedMethods );
+            }
+
             return new RouterExecutionResult ( methodNotAllowedResponse, matchedRoute, matchResult, null );
         }
         else if (matchResult == RouteMatchResult.FullyMatched && matchedRoute is not null) {
