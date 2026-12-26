@@ -84,9 +84,17 @@ public class HttpFileServerHandler {
         string normalizedPath = PathHelper.NormalizePath ( Path.GetFullPath ( path ) );
         string normalizedRootPath = PathHelper.NormalizePath ( Path.GetFullPath ( RootDirectoryPath ) );
 
-        return
-            normalizedPath.Length >= normalizedRootPath.Length &&
-            normalizedPath.StartsWith ( normalizedRootPath, StringComparison.InvariantCultureIgnoreCase );
+        if (string.Equals ( normalizedPath, normalizedRootPath, StringComparison.OrdinalIgnoreCase )) {
+            return true;
+        }
+
+        // 2026-12-26: Require a directory separator after the root so sibling directories sharing the
+        // same prefix (for example, "public" and "public-secret") are not treated as contained.
+        string normalizedRootPrefix = normalizedRootPath.EndsWith ( '/' )
+            ? normalizedRootPath
+            : normalizedRootPath + "/";
+
+        return normalizedPath.StartsWith ( normalizedRootPrefix, StringComparison.InvariantCultureIgnoreCase );
     }
 
     /// <summary>
@@ -107,6 +115,15 @@ public class HttpFileServerHandler {
         }
 
         string relativePath = Path.GetRelativePath ( rootFullPath, candidatePath );
+
+        // 2026-12-26: Defense in depth: reject paths that escape the root even if the containment
+        // check above is overridden or bypassed (for example, a sibling directory with the same prefix).
+        if (relativePath == ".." ||
+            relativePath.StartsWith ( ".." + Path.DirectorySeparatorChar, StringComparison.Ordinal ) ||
+            relativePath.StartsWith ( ".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal ) ||
+            Path.IsPathRooted ( relativePath )) {
+            return true;
+        }
 
         if (relativePath == ".") {
             return false;
