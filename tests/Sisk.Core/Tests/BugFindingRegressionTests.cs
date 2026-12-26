@@ -731,6 +731,39 @@ public sealed class BugFindingRegressionTests {
         Assert.AreEqual ( "role=derived-method", await overridden.Content.ReadAsStringAsync () );
     }
 
+    [TestMethod]
+    public void RouteMetadataIntermediateMethodKeySurvivesInThreeLevelOverride () {
+        var router = new Router ();
+        router.SetObject ( new RouteMetadataMethodChildController () );
+
+        Route route = GetDefinedRoute ( router, "/method-three-level" );
+
+        Assert.AreEqual ( "p", route.Bag [ "parent-only" ] );
+        Assert.AreEqual ( "g", route.Bag [ "grand-only" ] );
+        Assert.AreEqual ( "c", route.Bag [ "child-only" ] );
+    }
+
+    [TestMethod]
+    public void RouteMetadataParentMethodWinsWhenChildOmitsKeyInThreeLevelOverride () {
+        var router = new Router ();
+        router.SetObject ( new RouteMetadataMethodChildNoLevelController () );
+
+        Route route = GetDefinedRoute ( router, "/method-three-level" );
+
+        Assert.AreEqual ( "parent-method", route.Bag [ "level" ] );
+        Assert.AreEqual ( "p", route.Bag [ "parent-only" ] );
+    }
+
+    [TestMethod]
+    public void RouteMetadataChildMethodWinsOverParentMethodInThreeLevelOverride () {
+        var router = new Router ();
+        router.SetObject ( new RouteMetadataMethodChildController () );
+
+        Route route = GetDefinedRoute ( router, "/method-three-level" );
+
+        Assert.AreEqual ( "child-method", route.Bag [ "level" ] );
+    }
+
     private static Route GetDefinedRoute ( Router router, string path ) =>
         router.GetDefinedRoutes ().Single ( route => route.Path == path );
 
@@ -804,6 +837,30 @@ public sealed class BugFindingRegressionTests {
 
     [RouteMetadata ( "role", "derived-lower" )]
     private sealed class RouteMetadataCasingDerivedController : RouteMetadataCasingBaseController {
+    }
+
+    private class RouteMetadataMethodGrandBaseController : RouterModule {
+        [RouteGet ( "/method-three-level" )]
+        [RouteMetadata ( "level", "grand-method" )]
+        [RouteMetadata ( "grand-only", "g" )]
+        public virtual HttpResponse MethodThreeLevel ( HttpRequest req ) => new HttpResponse ( "grand" );
+    }
+
+    private class RouteMetadataMethodParentController : RouteMetadataMethodGrandBaseController {
+        [RouteMetadata ( "level", "parent-method" )]
+        [RouteMetadata ( "parent-only", "p" )]
+        public override HttpResponse MethodThreeLevel ( HttpRequest req ) => new HttpResponse ( "parent" );
+    }
+
+    private sealed class RouteMetadataMethodChildController : RouteMetadataMethodParentController {
+        [RouteMetadata ( "level", "child-method" )]
+        [RouteMetadata ( "child-only", "c" )]
+        public override HttpResponse MethodThreeLevel ( HttpRequest req ) => new HttpResponse ( "child" );
+    }
+
+    private sealed class RouteMetadataMethodChildNoLevelController : RouteMetadataMethodParentController {
+        [RouteMetadata ( "child-only", "c" )]
+        public override HttpResponse MethodThreeLevel ( HttpRequest req ) => new HttpResponse ( "child" );
     }
 
     private sealed class ThrowingRequestHandler : RequestHandler {

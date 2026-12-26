@@ -580,30 +580,71 @@ public partial class Router {
     // Applies RouteMetadata declared on each level of the method override chain, from
     // the base definition to the most-derived override, so an override value wins over
     // the base method value for the same key (2026-12-26, SISK-ROUTING-METADATA-001).
+    // GetBaseDefinition() jumps straight to the root virtual definition and skips
+    // intermediate overrides, so each hierarchy level between the declaring type and
+    // the root definition is inspected for its own declaration of the same slot.
     private static void ApplyRouteMetadataFromHierarchy ( MethodInfo method, Dictionary<string, object?> metadata ) {
-        List<MethodInfo> overrideChain = new List<MethodInfo> ();
-        MethodInfo current = method;
+        if (method.DeclaringType is null) {
+            object [] attributes = method.GetCustomAttributes ( true );
 
-        while (true) {
-            overrideChain.Add ( current );
-
-            MethodInfo baseDefinition = current.GetBaseDefinition ();
-            bool isBaseDefinition =
-                baseDefinition.MetadataToken == current.MetadataToken &&
-                baseDefinition.DeclaringType == current.DeclaringType;
-
-            if (isBaseDefinition) {
-                break;
+            for (int i = attributes.Length - 1; i >= 0; i--) {
+                if (attributes [ i ] is RouteMetadataAttribute attribute) {
+                    metadata [ attribute.Key ] = attribute.Value;
+                }
             }
 
-            current = baseDefinition;
+            return;
         }
 
-        for (int i = overrideChain.Count - 1; i >= 0; i--) {
-            foreach (RouteMetadataAttribute attribute in overrideChain [ i ].GetCustomAttributes ( typeof ( RouteMetadataAttribute ), inherit: false )) {
+        MethodInfo rootDefinition = method.GetBaseDefinition ();
+
+        List<Type> hierarchy = new List<Type> ();
+
+        for (Type? current = method.DeclaringType; current is not null; current = current.BaseType) {
+            hierarchy.Add ( current );
+
+            if (current == rootDefinition.DeclaringType) {
+                break;
+            }
+        }
+
+        hierarchy.Reverse ();
+
+        foreach (Type level in hierarchy) {
+            MethodInfo? levelMethod = FindDeclaredRouteMethod ( level, rootDefinition );
+
+            if (levelMethod is null) {
+                continue;
+            }
+
+            foreach (RouteMetadataAttribute attribute in levelMethod.GetCustomAttributes ( typeof ( RouteMetadataAttribute ), inherit: false )) {
                 metadata [ attribute.Key ] = attribute.Value;
             }
         }
+    }
+
+    // Finds the method declared on the given hierarchy level that belongs to the same
+    // virtual slot as the root definition, or null when the level does not declare it.
+    // SetObject entry points already require unreferenced code, so reflecting over the
+    // hierarchy levels of an already-discovered route method adds no new trimmer risk.
+    [SuppressMessage ( "Trimming", "IL2070", Justification = "Route methods are discovered by reflection in SetObject, which already requires unreferenced code." )]
+    private static MethodInfo? FindDeclaredRouteMethod ( Type level, MethodInfo rootDefinition ) {
+        MethodInfo [] declaredMethods = level.GetMethods ( SetObjectBindingFlag | BindingFlags.DeclaredOnly );
+
+        for (int i = 0; i < declaredMethods.Length; i++) {
+            MethodInfo candidate = declaredMethods [ i ];
+            MethodInfo candidateRoot = candidate.GetBaseDefinition ();
+
+            bool isSameRouteMethod =
+                candidateRoot.MetadataToken == rootDefinition.MetadataToken &&
+                candidateRoot.DeclaringType == rootDefinition.DeclaringType;
+
+            if (isSameRouteMethod) {
+                return candidate;
+            }
+        }
+
+        return null;
     }
     #endregion
 
