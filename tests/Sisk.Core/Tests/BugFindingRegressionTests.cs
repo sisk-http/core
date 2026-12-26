@@ -25,6 +25,23 @@ namespace tests.Tests;
 public sealed class BugFindingRegressionTests {
 
     [TestMethod]
+    [Timeout ( 20000 )]
+    public async Task DefaultListenerRestartsAndStopsAfterTraffic () {
+        using var host = TestHost.Start ( router => router.MapGet ( "/", ( HttpRequest request ) => new HttpResponse ( "ok" ) ) );
+        using var client = TestHost.CreateClient ( host );
+
+        for (int i = 0; i < 10; i++) {
+            Assert.AreEqual ( "ok", await client.GetStringAsync ( "/" ) );
+        }
+
+        host.HttpServer.Restart ();
+        Assert.AreEqual ( "ok", await client.GetStringAsync ( "/" ) );
+
+        host.HttpServer.Stop ();
+        Assert.IsFalse ( host.HttpServer.IsListening );
+    }
+
+    [TestMethod]
     public async Task MapOptionsRegisteredAfterAnotherMethodIsExecuted () {
         using var host = TestHost.Start ( r => {
             r.MapGet ( "/both", ( HttpRequest req ) => new HttpResponse ( "get" ) );
