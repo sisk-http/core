@@ -394,6 +394,80 @@ public sealed class BugFindingRegressionTests {
     }
 
     [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerNonAsciiAttachmentUsesRfc5987FileNameStar ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-cd-" ).FullName;
+        File.WriteAllText ( Path.Combine ( root, "ação.qqq" ), "non-ascii" );
+        File.WriteAllText ( Path.Combine ( root, "normal.qqq" ), "ascii" );
+
+        using var host = TestHost.Start (
+            r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", root ) ),
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        var nonAscii = await client.GetAsync ( "static/" + Uri.EscapeDataString ( "ação.qqq" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, nonAscii.StatusCode );
+        string nonAsciiDisposition = nonAscii.Content.Headers.GetValues ( "Content-Disposition" ).Single ();
+        StringAssert.Contains ( nonAsciiDisposition, "filename*=utf-8''a%C3%A7%C3%A3o.qqq" );
+        Assert.IsFalse ( nonAsciiDisposition.Contains ( "=?utf-8?B?", StringComparison.Ordinal ), nonAsciiDisposition );
+        Assert.AreEqual ( "non-ascii", await nonAscii.Content.ReadAsStringAsync () );
+
+        var ascii = await client.GetAsync ( "static/normal.qqq" );
+        Assert.AreEqual ( HttpStatusCode.OK, ascii.StatusCode );
+        string asciiDisposition = ascii.Content.Headers.GetValues ( "Content-Disposition" ).Single ();
+        StringAssert.Contains ( asciiDisposition, "filename=normal.qqq" );
+        Assert.IsFalse ( asciiDisposition.Contains ( "filename*=", StringComparison.Ordinal ), asciiDisposition );
+        Assert.AreEqual ( "ascii", await ascii.Content.ReadAsStringAsync () );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerUppercaseExtensionsResolveMimeTypeCaseInsensitively ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-mime-" ).FullName;
+        File.WriteAllText ( Path.Combine ( root, "README.TXT" ), "uppercase text" );
+        File.WriteAllBytes ( Path.Combine ( root, "PHOTO.JPG" ), new byte [] { 0xFF, 0xD8, 0xFF, 0xD9 } );
+        File.WriteAllBytes ( Path.Combine ( root, "VIDEO.MP4" ), new byte [ 1024 ] );
+
+        using var host = TestHost.Start (
+            r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", root ) ),
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        var text = await client.GetAsync ( "static/README.TXT" );
+        Assert.AreEqual ( HttpStatusCode.OK, text.StatusCode );
+        Assert.AreEqual ( "text/plain", text.Content.Headers.ContentType?.MediaType );
+        Assert.AreEqual ( "utf-8", text.Content.Headers.ContentType?.CharSet );
+        Assert.AreEqual ( "inline", text.Content.Headers.ContentDisposition?.DispositionType );
+        Assert.AreEqual ( "uppercase text", await text.Content.ReadAsStringAsync () );
+
+        var image = await client.GetAsync ( "static/PHOTO.JPG" );
+        Assert.AreEqual ( HttpStatusCode.OK, image.StatusCode );
+        Assert.AreEqual ( "image/jpeg", image.Content.Headers.ContentType?.MediaType );
+        Assert.AreEqual ( "inline", image.Content.Headers.ContentDisposition?.DispositionType );
+
+        var video = await client.GetAsync ( "static/VIDEO.MP4" );
+        Assert.AreEqual ( HttpStatusCode.OK, video.StatusCode );
+        Assert.AreEqual ( "video/mp4", video.Content.Headers.ContentType?.MediaType );
+    }
+
+    [TestMethod]
+    public void MimeHelperResolvesExtensionsCaseInsensitively () {
+        Assert.AreEqual ( "text/plain", MimeHelper.GetMimeType ( ".TXT" ) );
+        Assert.AreEqual ( "text/plain", MimeHelper.GetMimeType ( "TXT" ) );
+        Assert.AreEqual ( "image/jpeg", MimeHelper.GetMimeType ( "dir/photo.JPG" ) );
+        Assert.AreEqual ( "video/mp4", MimeHelper.GetMimeType ( "dir/VIDEO.MP4" ) );
+        Assert.AreEqual ( "application/octet-stream", MimeHelper.GetMimeType ( ".UNKNOWN" ) );
+    }
+
+    [TestMethod]
     [DataRow ( false, true )]
     [DataRow ( false, false )]
     [DataRow ( true, true )]
