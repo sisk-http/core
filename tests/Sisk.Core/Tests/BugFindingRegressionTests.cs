@@ -675,4 +675,89 @@ public sealed class BugFindingRegressionTests {
                 ? connectingEndpoint.Address
                 : throw new FormatException ( "Invalid forwarded address." );
     }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task PrefixedRoutePrefixAnyPathRouteStaysCatchAll ( bool cadente ) {
+        Router router = null!;
+        using var host = TestHost.Start ( r => {
+            router = r;
+            r.MapInstance ( new AnyPathRoutePrefixModule () );
+        }, config => {
+            if (cadente)
+                config.Engine = new CadenteHttpServerEngine ();
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        Assert.AreEqual ( Route.AnyPath, router.GetDefinedRoutes ().Single ().Path );
+
+        var prefixedResponse = await client.GetAsync ( "attr/a/b" );
+        Assert.AreEqual ( HttpStatusCode.OK, prefixedResponse.StatusCode );
+        Assert.AreEqual ( "any", await prefixedResponse.Content.ReadAsStringAsync () );
+
+        var otherResponse = await client.GetAsync ( "other/path" );
+        Assert.AreEqual ( HttpStatusCode.OK, otherResponse.StatusCode );
+        Assert.AreEqual ( "any", await otherResponse.Content.ReadAsStringAsync () );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task ModulePrefixAnyPathRouteStaysCatchAll ( bool cadente ) {
+        Router router = null!;
+        using var host = TestHost.Start ( r => {
+            router = r;
+            r.MapInstance ( new AnyPathModulePrefixModule () );
+        }, config => {
+            if (cadente)
+                config.Engine = new CadenteHttpServerEngine ();
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        Assert.AreEqual ( Route.AnyPath, router.GetDefinedRoutes ().Single ().Path );
+
+        var response = await client.GetAsync ( "mod/a/b" );
+        Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode );
+        Assert.AreEqual ( "any", await response.Content.ReadAsStringAsync () );
+    }
+
+    [TestMethod]
+    public void PrefixedAttributeRoutesKeepNonAnyPathPaths () {
+        var router = new Router ();
+        router.MapType<PrefixedControlRoutes> ();
+
+        Route [] routes = router.GetDefinedRoutes ();
+
+        Route templateRoute = routes.Single ( r => r.Name == "x" );
+        Assert.AreEqual ( "/attr/x", templateRoute.Path );
+
+        Route regexRoute = routes.Single ( r => r.Name == "regex" );
+        Assert.IsInstanceOfType<RegexRoute> ( regexRoute );
+        Assert.AreEqual ( "^/rx$", regexRoute.Path );
+    }
+
+    [RoutePrefix ( "/attr" )]
+    private sealed class AnyPathRoutePrefixModule : RouterModule {
+        [RouteGet ( Route.AnyPath )]
+        public HttpResponse Any ( HttpRequest req ) => new HttpResponse ( "any" );
+    }
+
+    private sealed class AnyPathModulePrefixModule : RouterModule {
+        public AnyPathModulePrefixModule () {
+            HasPrefix ( "/mod" );
+        }
+
+        [RouteGet ( Route.AnyPath )]
+        public HttpResponse Any ( HttpRequest req ) => new HttpResponse ( "any" );
+    }
+
+    [RoutePrefix ( "/attr" )]
+    private sealed class PrefixedControlRoutes {
+        [RouteGet ( "/x", Name = "x" )]
+        public static HttpResponse X ( HttpRequest req ) => new HttpResponse ( "x" );
+
+        [RegexRoute ( RouteMethod.Get, "^/rx$", Name = "regex" )]
+        public static HttpResponse Regex ( HttpRequest req ) => new HttpResponse ( "rx" );
+    }
 }

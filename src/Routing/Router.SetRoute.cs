@@ -516,7 +516,8 @@ public partial class Router {
                 try {
                     string path = routeAttribute.Path;
 
-                    if (prefix is not null && !routeAttribute.UseRegex) {
+                    // Route.AnyPath is a sentinel; combining a prefix would turn it into a template parameter.
+                    if (prefix is not null && !routeAttribute.UseRegex && path != Route.AnyPath) {
                         path = PathUtility.CombinePaths ( prefix, path );
                     }
 
