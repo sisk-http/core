@@ -637,6 +637,65 @@ public sealed class BugFindingRegressionTests {
         StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://localhost:{port}/application/x" ) ), "\r\n\r\nb" );
     }
 
+    [TestMethod]
+    public async Task AnyPathRegisteredAfterPrefixRouteDoesNotShadowIt () {
+        using var host = TestHost.Start ( r => {
+            r.Map ( new PrefixRoute ( RouteMethod.Get, "/files", null, req => new HttpResponse ( "prefix" ), null ) );
+            r.MapGet ( Route.AnyPath, ( HttpRequest req ) => new HttpResponse ( "any" ) );
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        Assert.AreEqual ( "prefix", await client.GetStringAsync ( "files/x" ) );
+        Assert.AreEqual ( "any", await client.GetStringAsync ( "other" ) );
+    }
+
+    [TestMethod]
+    public async Task AnyPathRegisteredBeforePrefixRouteWins () {
+        using var host = TestHost.Start ( r => {
+            r.MapGet ( Route.AnyPath, ( HttpRequest req ) => new HttpResponse ( "any" ) );
+            r.Map ( new PrefixRoute ( RouteMethod.Get, "/files", null, req => new HttpResponse ( "prefix" ), null ) );
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        Assert.AreEqual ( "any", await client.GetStringAsync ( "files/x" ) );
+        Assert.AreEqual ( "any", await client.GetStringAsync ( "other" ) );
+    }
+
+    [TestMethod]
+    public void RouterPrefixDoesNotRewriteAnyPath () {
+        var router = new Router () { Prefix = "/api" };
+        router.MapGet ( Route.AnyPath, ( HttpRequest req ) => new HttpResponse ( "any" ) );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+
+        Assert.AreEqual ( Route.AnyPath, route.Path );
+        Assert.IsFalse ( route.IsStatic );
+    }
+
+    [TestMethod]
+    public async Task RouterPrefixAnyPathStillMatchesNestedPaths () {
+        using var host = TestHost.Start ( r => {
+            r.Prefix = "/api";
+            r.MapGet ( Route.AnyPath, ( HttpRequest req ) => new HttpResponse ( "any" ) );
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        Assert.AreEqual ( "any", await client.GetStringAsync ( "api/a/b" ) );
+    }
+
+    [TestMethod]
+    public async Task AnyPathDoesNotCollideWithSpecificStaticRoute () {
+        using var host = TestHost.Start ( r => {
+            r.MapGet ( Route.AnyPath, ( HttpRequest req ) => new HttpResponse ( "any" ) );
+            r.MapGet ( "/foo", ( HttpRequest req ) => new HttpResponse ( "foo" ) );
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        Assert.AreEqual ( "foo", await client.GetStringAsync ( "foo" ) );
+        Assert.AreEqual ( "any", await client.GetStringAsync ( "other" ) );
+        Assert.AreEqual ( "any", await client.GetStringAsync ( "foo/bar" ) );
+    }
+
     private static async Task<string> SendRawGetAsync ( Uri uri ) {
         using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
         using var tcp = new TcpClient ();
