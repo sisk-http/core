@@ -413,6 +413,68 @@ public sealed class RouteMatchingTests {
         }
     }
 
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task RouteParametersUsePathDecodingSemantics ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => {
+                r.MapGet ( "/items/<id>", ( HttpRequest req ) => new HttpResponse ( req.RouteParameters [ "id" ].GetString () ) );
+                r.Map ( new RegexRoute ( RouteMethod.Get, @"^/regex/(?<value>.+)$", req => new HttpResponse ( req.RouteParameters [ "value" ].GetString () ) ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        // A literal '+' in a path segment is not a space: only %20 decodes to a space,
+        // and decoding happens exactly once (%252B decodes to %2B, not to '+').
+        (string Target, string Expected) [] cases = [
+            ("items/a+b", "a+b"),
+            ("items/a%2Bb", "a+b"),
+            ("items/a%20b", "a b"),
+            ("items/a%252Bb", "a%2Bb"),
+            ("items/a%C3%A7%C3%A3o", "ação"),
+            ("items/a%2Fb", "a/b"),
+            ("regex/a+b", "a+b"),
+            ("regex/a%2Bb", "a+b")
+        ];
+
+        foreach (var (target, expected) in cases) {
+            using var response = await client.GetAsync ( target );
+            Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode, target );
+            Assert.AreEqual ( expected, await response.Content.ReadAsStringAsync (), target );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task RewriteEncodesParametersWithPathSemantics ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => r.Rewrite ( "/old/<name>", "/new/<name>" ),
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        // Rewrite targets are paths: a space must become %20 (not '+') and a
+        // literal '+' must become %2B so the destination decodes back faithfully.
+        (string Target, string ExpectedLocation) [] cases = [
+            ("old/a%20b", "/new/a%20b"),
+            ("old/a+b", "/new/a%2Bb"),
+            ("old/a%2Bb", "/new/a%2Bb")
+        ];
+
+        foreach (var (target, expectedLocation) in cases) {
+            using var response = await client.GetAsync ( target );
+            Assert.AreEqual ( HttpStatusCode.Found, response.StatusCode, target );
+            Assert.AreEqual ( expectedLocation, response.Headers.Location?.OriginalString, target );
+        }
+    }
+
     sealed class DelegateRoute : Route {
         readonly Func<string, Router, RouteMatch> matcher;
         readonly bool isStatic;

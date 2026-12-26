@@ -11,7 +11,6 @@ using System.Collections;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Web;
 using Sisk.Core.Http;
 
 namespace Sisk.Core.Routing;
@@ -151,7 +150,9 @@ public partial class Router {
                     if (string.IsNullOrEmpty ( value ))
                         continue;
 
-                    string valueDecoded = HttpUtility.UrlDecode ( value );
+                    // Route parameters come from the percent-encoded path segment, so decode
+                    // with path semantics: a literal '+' stays '+', unlike query-string decoding.
+                    string valueDecoded = Uri.UnescapeDataString ( value );
                     request.RouteParameters.SetItemInternal ( name, valueDecoded );
                 }
 
