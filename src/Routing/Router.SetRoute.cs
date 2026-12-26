@@ -579,7 +579,7 @@ public partial class Router {
             Route r = _routesList [ i ];
             bool methodMatch =
                 method == RouteMethod.Any || r.Method == RouteMethod.Any ||
-                method == r.Method;
+                ( method & r.Method ) != 0;
             bool pathMatch = HttpStringInternals.IsRoutePatternMatch ( r.Path, path, MatchRoutesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal );
 
             if (pathMatch & methodMatch) {
