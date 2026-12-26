@@ -7,6 +7,8 @@
 // File name:   RotatingLogPolicy.cs
 // Repository:  https://github.com/sisk-http/core
 
+using System.Buffers;
+using System.Text;
 using System.Timers;
 
 namespace Sisk.Core.Http {
@@ -19,7 +21,7 @@ namespace Sisk.Core.Http {
         private bool disposedValue;
 
         /// <summary>
-        /// Gets the file size threshold in bytes for when the file will be compressed and then cleared.
+        /// Gets the file size threshold in bytes above which the log is rotated.
         /// </summary>
         public long MaximumSize { get; private set; }
 
@@ -52,7 +54,7 @@ namespace Sisk.Core.Http {
         /// </remarks>
         /// <param name="maximumSize">The non-negative size threshold of the log file size in byte count.</param>
         /// <param name="due">The time interval between checks.</param>
-        /// <param name="compressor">The optional compressor to use for log file compression. If <see langword="null"/>, the default compressor (GZip) will be used.</param>
+        /// <param name="compressor">The compressor to use, or <see langword="null"/> for GZip. Use <see cref="RotatingLogPolicyCompressor.Null"/> to trim the log without archiving it.</param>
         public void Configure ( long maximumSize, TimeSpan due, RotatingLogPolicyCompressor? compressor = null ) {
             if (checkTimer?.Enabled == true) {
                 return;
@@ -80,12 +82,12 @@ namespace Sisk.Core.Http {
         private void Check ( object? state, ElapsedEventArgs e ) {
             if (disposedValue)
                 return;
-            if (_logStream is null || _logStream.Disposed)
+            if (_logStream is not { Disposed: false } logStream)
                 return;
             if (checkTimer is null)
                 return;
 
-            string file = _logStream.FilePath!;
+            string file = logStream.FilePath!;
 
             if (File.Exists ( file )) {
                 FileInfo fileInfo = new FileInfo ( file );
@@ -97,32 +99,101 @@ namespace Sisk.Core.Http {
                     string ext = fileInfo.Extension;
                     string safeDatetime = $"{now.Day:D2}-{now.Month:D2}-{now.Year}T{now.Hour:D2}-{now.Minute:D2}-{now.Second:D2}.{now.Millisecond:D4}";
                     string preFormattedFileName = $"{fileInfo.FullName}.{safeDatetime}{ext}";
-                    string finalFileName = Compressor.GetCompressedFileName ( preFormattedFileName );
 
                     try {
-                        _logStream.rotatingPolicyLocker.Wait ();
-
-                        using (FileStream baseLogStream = fileInfo.Open ( FileMode.OpenOrCreate ))
-                        using (FileStream compressedFileStream = new FileInfo ( finalFileName ).Create ())
-                        using (Stream compressingStream = Compressor.GetCompressingStream ( compressedFileStream )) {
-                            if (baseLogStream.CanRead)
-                                baseLogStream.CopyTo ( compressingStream );
-
-                            if (baseLogStream.CanWrite)
-                                baseLogStream.SetLength ( 0 );
-                        }
+                        string? finalFileName = Compressor.GetCompressedFileName ( preFormattedFileName );
+                        RotateFile ( logStream, fileInfo, finalFileName );
                     }
                     catch (Exception ex) {
-                        _logStream.WriteException ( ex, SR.Format ( SR.LogStream_RotatingLogPolicy_CompressException, fileInfo.FullName ) );
-                    }
-                    finally {
-                        _logStream.rotatingPolicyLocker.Release ();
+                        // 2026-12-19: The queue consumer needs the rotation lock to make room for this error.
+                        logStream.WriteException ( ex, SR.Format ( SR.LogStream_RotatingLogPolicy_CompressException, fileInfo.FullName ) );
                     }
                 }
             }
 
             checkTimer.Interval = Due.TotalMilliseconds;
             checkTimer.Start ();
+        }
+
+        private void RotateFile ( LogStream logStream, FileInfo fileInfo, string? finalFileName ) {
+            logStream.rotatingPolicyLocker.Wait ();
+            try {
+                using FileStream baseLogStream = fileInfo.Open ( FileMode.OpenOrCreate );
+                if (finalFileName is null) {
+                    TrimOldestLines ( baseLogStream, logStream.Encoding );
+                    return;
+                }
+
+                using FileStream compressedFileStream = new FileInfo ( finalFileName ).Create ();
+                using Stream compressingStream = Compressor.GetCompressingStream ( compressedFileStream );
+                baseLogStream.CopyTo ( compressingStream );
+                baseLogStream.SetLength ( 0 );
+            }
+            finally {
+                logStream.rotatingPolicyLocker.Release ();
+            }
+        }
+
+        private void TrimOldestLines ( FileStream file, Encoding encoding ) {
+            long length = file.Length;
+            if (length <= MaximumSize) {
+                return;
+            }
+
+            using var owner = MemoryPool<byte>.Shared.Rent ( 64 * 1024 );
+            Span<byte> buffer = owner.Memory.Span;
+            int preambleLength = 0;
+            if (!encoding.Preamble.IsEmpty && length >= encoding.Preamble.Length) {
+                Span<byte> header = buffer [ ..encoding.Preamble.Length ];
+                file.ReadExactly ( header );
+                if (header.SequenceEqual ( encoding.Preamble )) {
+                    preambleLength = header.Length;
+                }
+            }
+
+            long available = MaximumSize - preambleLength;
+            if (available <= 0) {
+                file.SetLength ( 0 );
+                return;
+            }
+
+            byte [] lineFeed = encoding.GetBytes ( "\n" );
+            long source = FindLineStart ( file, length - available, lineFeed, buffer );
+            if (source == length) {
+                file.SetLength ( 0 );
+                return;
+            }
+
+            long destination = preambleLength;
+            while (source < length) {
+                int count = (int) Math.Min ( buffer.Length, length - source );
+                file.Position = source;
+                file.ReadExactly ( buffer [ ..count ] );
+                file.Position = destination;
+                file.Write ( buffer [ ..count ] );
+                source += count;
+                destination += count;
+            }
+
+            file.SetLength ( destination );
+        }
+
+        private static long FindLineStart ( FileStream file, long minimumStart, ReadOnlySpan<byte> lineFeed, Span<byte> buffer ) {
+            // 2026-12-19: Include the preceding code unit so an exact fit keeps the first line, even in UTF-16/32.
+            long offset = minimumStart - 1;
+            file.Position = offset - offset % lineFeed.Length;
+            long length = file.Length;
+            while (file.Position < length) {
+                int count = (int) Math.Min ( buffer.Length, length - file.Position );
+                file.ReadExactly ( buffer [ ..count ] );
+                for (int i = 0; i <= count - lineFeed.Length; i += lineFeed.Length) {
+                    if (buffer.Slice ( i, lineFeed.Length ).SequenceEqual ( lineFeed )) {
+                        return file.Position - count + i + lineFeed.Length;
+                    }
+                }
+            }
+
+            return length;
         }
 
         private void Dispose ( bool disposing ) {

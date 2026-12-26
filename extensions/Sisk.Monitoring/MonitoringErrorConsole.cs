@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Sisk.Core.Http;
@@ -62,7 +64,39 @@ public abstract class MonitoringErrorConsole {
     /// Records an incident, creating its issue or reopening it when it was resolved.
     /// </summary>
     /// <param name="context">The exception and the details to store with the incident.</param>
-    protected void WriteException ( MonitoringIssueContext context ) {
+    protected void WriteException ( MonitoringIssueContext context ) => RecordException ( context );
+
+    /// <summary>
+    /// Records an incident immediately and returns an action that refreshes its logs without recording another incident.
+    /// </summary>
+    protected Action WriteExceptionWithLogRefresh ( MonitoringIssueContext context ) {
+        var (id, occurrence, logIndex) = RecordException ( context );
+        return () => {
+            if (context.GetLogSection () is not { } logSection)
+                return;
+
+            var section = SnapshotSection ( logSection );
+            lock (sync) {
+                if (!issues.TryGetValue ( id, out Issue? issue ))
+                    return;
+
+                int index = issue.Occurrences.FindIndex ( item => ReferenceEquals ( item, occurrence ) );
+                if (index < 0)
+                    return;
+
+                MonitoringIssueSectionSnapshot [] sections = logIndex < occurrence.Sections.Length
+                    ? [ .. occurrence.Sections [ ..logIndex ], section ]
+                    : [ .. occurrence.Sections, section ];
+                issue.Occurrences [ index ] = occurrence with { Sections = sections };
+                version++;
+            }
+        };
+    }
+
+    static MonitoringIssueSectionSnapshot SnapshotSection ( MonitoringErrorSection section ) =>
+        new ( section.Title, section.Contents.ToString () ?? string.Empty );
+
+    (string Id, MonitoringIssueOccurrenceSnapshot Occurrence, int LogIndex) RecordException ( MonitoringIssueContext context ) {
         ArgumentNullException.ThrowIfNull ( context );
 
         DateTime now = DateTime.Now;
@@ -86,14 +120,17 @@ public abstract class MonitoringErrorConsole {
         string id = Convert.ToHexString ( SHA256.HashData ( Encoding.UTF8.GetBytes ( $"{type}\n{location}" ) ), 0, 8 ).ToLowerInvariant ();
         string details = exception.ToString ();
 
+        var sections = context.GetSectionsWithoutLogs ().Select ( SnapshotSection ).ToList ();
+        int logIndex = sections.Count;
+        if (context.GetLogSection () is { } logs)
+            sections.Add ( SnapshotSection ( logs ) );
+
         var occurrence = new MonitoringIssueOccurrenceSnapshot (
             Timestamp: now,
             Message: exception.Message,
             Details: details.Length > MaxDetailsLength ? details [ ..MaxDetailsLength ] : details,
             Request: request,
-            Sections: context.Sections
-                .Select ( section => new MonitoringIssueSectionSnapshot ( section.Title, section.Contents.ToString () ?? string.Empty ) )
-                .ToArray () );
+            Sections: [ .. sections ] );
 
         lock (sync) {
             SweepIssues ( now );
@@ -123,6 +160,8 @@ public abstract class MonitoringErrorConsole {
 
             version++;
         }
+
+        return (id, occurrence, logIndex);
     }
 
     internal void Resolve ( string id ) {
@@ -221,6 +260,51 @@ internal sealed class DefaultMonitoringErrorConsole : MonitoringErrorConsole {
 /// </summary>
 public sealed class MonitoringIssueContext {
 
+    private MonitoringErrorSection [] _sections;
+    static readonly ConditionalWeakTable<HttpContext, RequestDiagnostics> _requestDiagnostics = new ();
+    readonly static AsyncLocal<ConcurrentBag<MonitoringIssueContextMetadata>> _metadata = new ();
+    readonly static AsyncLocal<ConcurrentQueue<MonitoringIssueContextLog>> _logs = new ();
+
+    /// <summary>
+    /// Adds a metadata entry to the current execution context for display in the Metadata section of an incident.
+    /// </summary>
+    /// <param name="key">The name shown for the entry. Use a unique key within the current execution context.</param>
+    /// <param name="value">The value to display. It is converted to text when <see cref="Sections"/> is read;
+    /// <see langword="null"/> is displayed as an empty value.</param>
+    /// <param name="description">An optional description. It is not displayed in the dashboard.</param>
+    public static void AppendErrorMetadata ( string key, object? value, string? description = null ) {
+
+        var entry = new MonitoringIssueContextMetadata ( key, value, description );
+        if (Sisk.Core.Http.HttpContext.GetCurrentContext () is { } requestContext) {
+            _requestDiagnostics.GetValue ( requestContext, static _ => new RequestDiagnostics () ).Metadata.Add ( entry );
+            return;
+        }
+
+        lock (_metadata)
+            _metadata.Value ??= new ConcurrentBag<MonitoringIssueContextMetadata> ();
+
+        _metadata.Value.Add ( entry );
+    }
+
+    /// <summary>
+    /// Adds a timestamped log entry to the current execution context for display in the Logs section of an incident.
+    /// </summary>
+    /// <param name="message">The log message to display.</param>
+    /// <param name="level">The level shown next to the message. Defaults to <see cref="MonitoringIssueContextLogLevel.Info"/>.</param>
+    public static void AppendErrorLog ( string message, MonitoringIssueContextLogLevel level = MonitoringIssueContextLogLevel.Info ) {
+
+        var entry = new MonitoringIssueContextLog ( DateTime.UtcNow, level, message );
+        if (Sisk.Core.Http.HttpContext.GetCurrentContext () is { } requestContext) {
+            _requestDiagnostics.GetValue ( requestContext, static _ => new RequestDiagnostics () ).Logs.Enqueue ( entry );
+            return;
+        }
+
+        lock (_logs)
+            _logs.Value ??= new ConcurrentQueue<MonitoringIssueContextLog> ();
+
+        _logs.Value.Enqueue ( entry );
+    }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="MonitoringIssueContext"/> class.
     /// </summary>
@@ -233,7 +317,7 @@ public sealed class MonitoringIssueContext {
 
         Exception = exception;
         HttpContext = httpContext;
-        Sections = [ .. sections ];
+        _sections = sections;
     }
 
     /// <summary>
@@ -254,9 +338,88 @@ public sealed class MonitoringIssueContext {
     public string? Location { get; set; }
 
     /// <summary>
-    /// Gets the custom sections displayed with the incident.
+    /// Gets the custom sections supplied at construction, followed by any Metadata and Logs sections from the HTTP
+    /// request, or from the current execution context outside HTTP. Logs are displayed in chronological order.
     /// </summary>
-    public IList<MonitoringErrorSection> Sections { get; }
+    /// <remarks>
+    /// Each read returns a new list. Adding or removing sections from that list does not affect subsequent reads.
+    /// </remarks>
+    /// <exception cref="ArgumentException">More than one metadata entry has the same key.</exception>
+    public IList<MonitoringErrorSection> Sections {
+
+        get {
+            var sections = GetSectionsWithoutLogs ();
+            if (GetLogSection () is { } logs)
+                sections.Add ( logs );
+            return sections;
+        }
+    }
+
+    internal List<MonitoringErrorSection> GetSectionsWithoutLogs () {
+        List<MonitoringErrorSection> sections = [ .. _sections ];
+        var requestContext = HttpContext ?? Sisk.Core.Http.HttpContext.GetCurrentContext ();
+        var metadata = requestContext is null ? _metadata.Value
+            : _requestDiagnostics.TryGetValue ( requestContext, out var diagnostics ) ? diagnostics.Metadata : null;
+        if (metadata is { IsEmpty: false }) {
+            sections.Add ( MonitoringErrorSection.Create ( "Metadata",
+                metadata.ToDictionary ( s => s.Key, s => s.Value?.ToString () ) ) );
+        }
+        return sections;
+    }
+
+    internal MonitoringErrorSection? GetLogSection () {
+        var requestContext = HttpContext ?? Sisk.Core.Http.HttpContext.GetCurrentContext ();
+        var logs = requestContext is null ? _logs.Value
+            : _requestDiagnostics.TryGetValue ( requestContext, out var diagnostics ) ? diagnostics.Logs : null;
+        if (logs is not { IsEmpty: false })
+            return null;
+
+        return MonitoringErrorSection.Create ( "Logs", wrapper => {
+            wrapper.ClassList.Add ( "http-table-wrapper" );
+            wrapper += new HtmlElement ( "table", table => {
+                table.ClassList.Add ( "http-table" );
+                table.ClassList.Add ( "issue-logs-table" );
+                foreach (var log in logs) {
+                    table += new HtmlElement ( "tr", row => {
+                        row += new HtmlElement ( "td", log.Timestamp.ToString ( "yyyy-MM-dd HH:mm:ss.fff 'UTC'", System.Globalization.CultureInfo.InvariantCulture ) );
+                        row += new HtmlElement ( "td", log.Level switch {
+                            MonitoringIssueContextLogLevel.Info => HtmlElement.Create ( "span.badge-info" ).WithContent ( "Info" ),
+                            MonitoringIssueContextLogLevel.Warn => HtmlElement.Create ( "span.badge-warn" ).WithContent ( "Warn" ),
+                            MonitoringIssueContextLogLevel.Error => HtmlElement.Create ( "span.badge-error" ).WithContent ( "Error" ),
+                            MonitoringIssueContextLogLevel.Debug => HtmlElement.Create ( "span.badge-debug" ).WithContent ( "Debug" ),
+                            _ => HtmlElement.Create ( "span.badge-unknown" ).WithContent ( log.Level.ToString () )
+                        } );
+                        row += new HtmlElement ( "td", HtmlElement.Create ( ".monospaced" ).WithContent ( log.Information ) );
+                    } );
+                }
+            } );
+        } );
+    }
+
+    sealed class RequestDiagnostics {
+        public ConcurrentBag<MonitoringIssueContextMetadata> Metadata { get; } = new ();
+        public ConcurrentQueue<MonitoringIssueContextLog> Logs { get; } = new ();
+    }
+
+    record struct MonitoringIssueContextMetadata ( string Key, object? Value, string? Description );
+    record struct MonitoringIssueContextLog ( DateTime Timestamp, MonitoringIssueContextLogLevel Level, string Information );
+}
+
+/// <summary>
+/// Specifies the label shown for a log entry in an incident's Logs section.
+/// </summary>
+public enum MonitoringIssueContextLogLevel {
+    /// <summary>An informational message about normal operation.</summary>
+    Info,
+
+    /// <summary>A warning about an unexpected condition that did not cause a failure.</summary>
+    Warn,
+
+    /// <summary>An error describing a failure.</summary>
+    Error,
+
+    /// <summary>A diagnostic message intended for debugging.</summary>
+    Debug
 }
 
 /// <summary>

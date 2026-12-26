@@ -419,6 +419,66 @@ public sealed class BugFindingRegressionTests {
         Assert.AreEqual ( "from-response,from-extra", string.Join ( ",", response.Headers.GetValues ( "X-Extra" ) ).Replace ( " ", "" ) );
     }
 
+    [TestMethod]
+    [DataRow ( 204, false )]
+    [DataRow ( 204, true )]
+    [DataRow ( 304, false )]
+    [DataRow ( 304, true )]
+    public async Task Status204And304DoNotWriteBodyOnTheWire ( int status, bool cadente ) {
+        using var host = TestHost.Start (
+            r => {
+                r.MapGet ( "/status", ( HttpRequest req ) => new HttpResponse () {
+                    Status = new HttpStatusInformation ( status ),
+                    Content = new StringContent ( "LEAKED-BODY", Encoding.UTF8, "text/plain" )
+                } );
+                r.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+
+        var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+        using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
+        using var tcp = new TcpClient ();
+        await tcp.ConnectAsync ( baseUri.Host, baseUri.Port, cts.Token );
+        await using var stream = tcp.GetStream ();
+
+        // a client never reads a body after 204/304 (RFC 9110 §6.4.1 and §15.4.5): read the first
+        // response up to its header terminator, then send the second request on the same connection
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET /status HTTP/1.1\r\nHost: {baseUri.Authority}\r\n\r\n" ), cts.Token );
+
+        var first = new List<byte> ();
+        byte [] one = new byte [ 1 ];
+        while (true) {
+            int read = await stream.ReadAsync ( one, 0, 1, cts.Token );
+            Assert.IsTrue ( read > 0, "The connection closed before the first response headers completed." );
+            first.Add ( one [ 0 ] );
+
+            int tail = first.Count - 4;
+            if (tail >= 0 && first [ tail ] == 13 && first [ tail + 1 ] == 10 && first [ tail + 2 ] == 13 && first [ tail + 3 ] == 10)
+                break;
+        }
+
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET /ok HTTP/1.1\r\nHost: {baseUri.Authority}\r\nConnection: close\r\n\r\n" ), cts.Token );
+
+        using var received = new MemoryStream ();
+        await stream.CopyToAsync ( received, cts.Token );
+
+        string firstHeaders = Encoding.Latin1.GetString ( first.ToArray () );
+        StringAssert.StartsWith ( firstHeaders, $"HTTP/1.1 {status} " );
+
+        string raw = firstHeaders + Encoding.Latin1.GetString ( received.ToArray () );
+        Assert.IsFalse ( raw.Contains ( "LEAKED-BODY", StringComparison.Ordinal ),
+            $"A {status} response must not carry a body on the wire. Raw: {raw}" );
+
+        int secondStatusIndex = raw.IndexOf ( "HTTP/1.1 200", StringComparison.Ordinal );
+        Assert.AreEqual ( firstHeaders.Length, secondStatusIndex,
+            $"The second status line must follow the first response headers immediately, but stray body bytes were sent. Raw: {raw}" );
+    }
+
     private sealed class ThrowingRequestHandler : RequestHandler {
         public override HttpResponse? Execute ( HttpRequest request, HttpContext context ) =>
             throw new InvalidOperationException ( "handler-boom" );

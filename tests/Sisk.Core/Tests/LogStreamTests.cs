@@ -247,6 +247,62 @@ namespace Sisk.Core.Tests {
         }
 
         [TestMethod]
+        [DataRow ( "utf-8", "discard\nA\nBB\n", 8, "A\nBB\n" )]
+        [DataRow ( "utf-8", "discard\r\ncafé\r\n猫\r\n", 17, "café\r\n猫\r\n" )]
+        [DataRow ( "utf-16", "discard\r\nΩ\nz\r\n", 13, "Ω\nz\r\n" )]
+        [DataRow ( "utf-8", "discard\nlong line\n", 6, "" )]
+        [DataRow ( "utf-8", "discard\nx\n", 0, "" )]
+        public void LogStream_LogRotation_NullCompressorKeepsWholeLines ( string charset, string contents, int maximumSize, string expected ) {
+            Encoding encoding = Encoding.GetEncoding ( charset );
+            File.WriteAllText ( _tempFilePath!, contents, encoding );
+            byte [] expectedBytes = expected.Length == 0 ? [] : [ .. encoding.GetPreamble (), .. encoding.GetBytes ( expected ) ];
+
+            AssertTrimmedLog ( encoding, maximumSize, expectedBytes );
+        }
+
+        [TestMethod]
+        public void LogStream_LogRotation_NullCompressorMovesMultipleBlocksWithoutAddingBom () {
+            string retained = new string ( 'a', 70000 ) + "\nlast\n";
+            File.WriteAllText ( _tempFilePath!, "discard\n" + retained );
+
+            AssertTrimmedLog ( Encoding.UTF8, retained.Length, Encoding.UTF8.GetBytes ( retained ) );
+        }
+
+        private void AssertTrimmedLog ( Encoding encoding, int maximumSize, byte [] expectedBytes ) {
+            using var logStream = new LogStream ( _tempFilePath! ) { Encoding = encoding };
+            logStream.ConfigureRotatingPolicy ( maximumSize, TimeSpan.FromMilliseconds ( 25 ), RotatingLogPolicyCompressor.Null );
+
+            Assert.IsTrue ( SpinWait.SpinUntil ( () => new FileInfo ( _tempFilePath! ).Length <= maximumSize, TimeSpan.FromSeconds ( 5 ) ) );
+            logStream.Flush ();
+            CollectionAssert.AreEqual ( expectedBytes, File.ReadAllBytes ( _tempFilePath! ) );
+        }
+
+        [TestMethod]
+        public async Task LogStream_LogRotation_CanFlushWhileReportingFailure () {
+            File.WriteAllText ( _tempFilePath!, "original log" );
+            using var logStream = new FlushOnErrorLogStream ( _tempFilePath! );
+            logStream.ConfigureRotatingPolicy ( 1, TimeSpan.FromMilliseconds ( 100 ), new InvalidDestinationCompressor () );
+
+            bool flushed = await logStream.ErrorFlushed.Task.WaitAsync ( TimeSpan.FromSeconds ( 5 ) );
+            Assert.IsTrue ( flushed, "The log consumer could not process the error during WriteException." );
+        }
+
+        private sealed class InvalidDestinationCompressor : RotatingLogPolicyCompressor {
+            public override string GetCompressedFileName ( string preFormattedName ) => string.Empty;
+
+            public override Stream GetCompressingStream ( Stream logFileStream ) => throw new NotSupportedException ();
+        }
+
+        private sealed class FlushOnErrorLogStream ( string path ) : LogStream ( path ) {
+            public TaskCompletionSource<bool> ErrorFlushed { get; } = new ( TaskCreationOptions.RunContinuationsAsynchronously );
+
+            public override void WriteException ( Exception exp, string? extraContext = null ) {
+                base.WriteException ( exp, extraContext );
+                ErrorFlushed.TrySetResult ( FlushAsync ().Wait ( TimeSpan.FromSeconds ( 2 ) ) );
+            }
+        }
+
+        [TestMethod]
         public void LogStream_LogRotation () {
             // This test is tricky and might be flaky due to timing and file system operations.
             // It's designed to be as robust as possible for an automated test.
