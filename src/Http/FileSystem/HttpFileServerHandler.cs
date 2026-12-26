@@ -236,7 +236,7 @@ public class HttpFileServerHandler {
                 <tr>
                     <td>&lt;dir&gt;</td>
                     <td>
-                        <a href="{PathHelper.CombinePaths ( request.Path, HttpUtility.UrlEncode ( dir.Name ) )}">
+                        <a href="{PathHelper.CombinePaths ( request.Path, Uri.EscapeDataString ( dir.Name ) )}">
                             {HttpUtility.HtmlEncode ( dir.Name )}
                         </a>
                     </td>
@@ -250,7 +250,7 @@ public class HttpFileServerHandler {
                 <tr>
                     <td>&lt;file&gt;</td>
                     <td>
-                        <a href="{PathHelper.CombinePaths ( request.Path, HttpUtility.UrlEncode ( file.Name ) )}">
+                        <a href="{PathHelper.CombinePaths ( request.Path, Uri.EscapeDataString ( file.Name ) )}">
                             {HttpUtility.HtmlEncode ( file.Name )}
                         </a>
                     </td>

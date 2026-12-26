@@ -145,6 +145,54 @@ public sealed class BugFindingRegressionTests {
     [TestMethod]
     [DataRow ( false )]
     [DataRow ( true )]
+    public async Task FileServerDirectoryListingEncodesSpaceAsPercent20 ( bool cadente ) {
+        var root = Directory.CreateTempSubdirectory ( "sisk-file-listing-" );
+        try {
+            File.WriteAllText ( Path.Combine ( root.FullName, "a b.txt" ), "space" );
+            File.WriteAllText ( Path.Combine ( root.FullName, "c+d.txt" ), "plus" );
+            var docs = root.CreateSubdirectory ( "my docs" );
+            File.WriteAllText ( Path.Combine ( docs.FullName, "café & tea.txt" ), "nested" );
+
+            var handler = new HttpFileServerHandler ( root.FullName ) {
+                AllowDirectoryListing = true,
+                AllowIndex = false
+            };
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", handler ) ),
+                config => {
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+            using var client = TestHost.CreateClient ( host );
+
+            const string spaceHref = "/static/a%20b.txt";
+            const string plusHref = "/static/c%2Bd.txt";
+            const string docsHref = "/static/my%20docs";
+            string listing = await client.GetStringAsync ( "/static" );
+            StringAssert.Contains ( listing, $"href=\"{spaceHref}\"" );
+            Assert.IsFalse ( listing.Contains ( "href=\"/static/a+b.txt\"" ) );
+            StringAssert.Contains ( listing, $"href=\"{plusHref}\"", StringComparison.OrdinalIgnoreCase );
+            StringAssert.Contains ( listing, $"href=\"{docsHref}\"" );
+
+            using var response = await client.GetAsync ( spaceHref );
+            Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode );
+            Assert.AreEqual ( "space", await response.Content.ReadAsStringAsync () );
+            Assert.AreEqual ( "plus", await client.GetStringAsync ( plusHref ) );
+
+            const string nestedHref = "/static/my%20docs/caf%C3%A9%20%26%20tea.txt";
+            string nested = await client.GetStringAsync ( docsHref );
+            StringAssert.Contains ( nested, $"href=\"{nestedHref}\"" );
+            StringAssert.Contains ( nested, "href=\"/static/\"" );
+            Assert.AreEqual ( "nested", await client.GetStringAsync ( nestedHref ) );
+        }
+        finally {
+            root.Delete ( recursive: true );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
     public async Task FileServerHeadOnMediaFileDoesNotWriteBody ( bool cadente ) {
         string root = Directory.CreateTempSubdirectory ( "sisk-file-head-" ).FullName;
         File.WriteAllBytes ( Path.Combine ( root, "v.mp4" ), new byte [ 300_000 ] );
