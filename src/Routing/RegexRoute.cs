@@ -53,7 +53,10 @@ public sealed class RegexRoute : Route {
 
     /// <inheritdoc/>
     public override RouteMatch Match ( string requestPath, Router router ) {
-        RegexOptions options = router.MatchRoutesIgnoreCase ? RegexOptions.IgnoreCase : RegexOptions.None;
+        // CultureInvariant keeps IgnoreCase aligned with the OrdinalIgnoreCase used by the other
+        // route types: in cultures such as tr-TR, culture-sensitive IgnoreCase treats I/i as
+        // distinct characters, so "/BILLING" would not match "^/billing$".
+        RegexOptions options = router.MatchRoutesIgnoreCase ? RegexOptions.IgnoreCase | RegexOptions.CultureInvariant : RegexOptions.None;
 
         Regex? regex = routeRegex;
         if (regex is null || regex.Options != options) {
