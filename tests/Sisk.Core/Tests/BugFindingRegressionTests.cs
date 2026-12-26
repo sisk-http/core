@@ -347,6 +347,166 @@ public sealed class BugFindingRegressionTests {
         }
     }
 
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerIsRequestAllowedBlocksPrivateSegmentWhenPathIsEncoded ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-allow-path-private-" ).FullName;
+
+        try {
+            Directory.CreateDirectory ( Path.Combine ( root, "private" ) );
+            File.WriteAllText ( Path.Combine ( root, "private", "secret.txt" ), "PRIVATE-SECRET" );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+
+            var handler = new PrivateSegmentBlockHandler ( root );
+
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", handler ) ),
+                config => {
+                    config.ErrorsLogsStream = null;
+                    config.AccessLogsStream = null;
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+
+            var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+
+            StringAssert.StartsWith ( await SendRawGetAsync ( baseUri, "/static/ok.txt" ), "HTTP/1.1 200" );
+
+            foreach (string target in new [] {
+                "/static/private/secret.txt",
+                "/static/private%2Fsecret.txt",
+                "/static/private%2fsecret.txt",
+                "/static/private%5Csecret.txt"
+            }) {
+                string response = await SendRawGetAsync ( baseUri, target );
+                StringAssert.StartsWith ( response, "HTTP/1.1 403" );
+                Assert.IsFalse ( response.Contains ( "PRIVATE-SECRET", StringComparison.Ordinal ), response );
+            }
+        }
+        finally {
+            Directory.Delete ( root, recursive: true );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerIsRequestAllowedBlocksEnvFileWhenPathIsEncoded ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-allow-path-env-" ).FullName;
+
+        try {
+            File.WriteAllText ( Path.Combine ( root, "secret.env" ), "ENV-SECRET" );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+
+            var handler = new EnvFileBlockHandler ( root );
+
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", handler ) ),
+                config => {
+                    config.ErrorsLogsStream = null;
+                    config.AccessLogsStream = null;
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+
+            var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+
+            StringAssert.StartsWith ( await SendRawGetAsync ( baseUri, "/static/ok.txt" ), "HTTP/1.1 200" );
+
+            foreach (string target in new [] {
+                "/static/secret.env",
+                "/static/secret.env%20"
+            }) {
+                string response = await SendRawGetAsync ( baseUri, target );
+                StringAssert.StartsWith ( response, "HTTP/1.1 403" );
+                Assert.IsFalse ( response.Contains ( "ENV-SECRET", StringComparison.Ordinal ), response );
+            }
+        }
+        finally {
+            Directory.Delete ( root, recursive: true );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerIsRequestAllowedBlocksSpaceAndPlusPathsWhenEncoded ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-allow-path-space-plus-" ).FullName;
+
+        try {
+            Directory.CreateDirectory ( Path.Combine ( root, "private files" ) );
+            Directory.CreateDirectory ( Path.Combine ( root, "plus+dir" ) );
+            File.WriteAllText ( Path.Combine ( root, "private files", "secret.txt" ), "SPACE-SECRET" );
+            File.WriteAllText ( Path.Combine ( root, "plus+dir", "secret.txt" ), "PLUS-SECRET" );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+
+            var handler = new SpaceAndPlusBlockHandler ( root );
+
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", handler ) ),
+                config => {
+                    config.ErrorsLogsStream = null;
+                    config.AccessLogsStream = null;
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+
+            var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+
+            StringAssert.StartsWith ( await SendRawGetAsync ( baseUri, "/static/ok.txt" ), "HTTP/1.1 200" );
+
+            foreach (string target in new [] {
+                "/static/private%20files/secret.txt",
+                "/static/plus+dir/secret.txt",
+                "/static/plus%2Bdir/secret.txt"
+            }) {
+                string response = await SendRawGetAsync ( baseUri, target );
+                StringAssert.StartsWith ( response, "HTTP/1.1 403" );
+                Assert.IsFalse ( response.Contains ( "SPACE-SECRET", StringComparison.Ordinal ), response );
+                Assert.IsFalse ( response.Contains ( "PLUS-SECRET", StringComparison.Ordinal ), response );
+            }
+        }
+        finally {
+            Directory.Delete ( root, recursive: true );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerLegacyIsRequestAllowedHookStillBlocksRequestPath ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-allow-path-legacy-" ).FullName;
+
+        try {
+            Directory.CreateDirectory ( Path.Combine ( root, "private" ) );
+            File.WriteAllText ( Path.Combine ( root, "private", "secret.txt" ), "PRIVATE-SECRET" );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+
+            var handler = new LegacyPrivateSegmentBlockHandler ( root );
+
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", handler ) ),
+                config => {
+                    config.ErrorsLogsStream = null;
+                    config.AccessLogsStream = null;
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+
+            var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+
+            StringAssert.StartsWith ( await SendRawGetAsync ( baseUri, "/static/ok.txt" ), "HTTP/1.1 200" );
+
+            string response = await SendRawGetAsync ( baseUri, "/static/private/secret.txt" );
+            StringAssert.StartsWith ( response, "HTTP/1.1 403" );
+            Assert.IsFalse ( response.Contains ( "PRIVATE-SECRET", StringComparison.Ordinal ), response );
+        }
+        finally {
+            Directory.Delete ( root, recursive: true );
+        }
+    }
+
     private static async Task<string> SendRawGetAsync ( Uri baseUri, string target ) {
         using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
         using var tcp = new TcpClient ();
@@ -391,6 +551,42 @@ public sealed class BugFindingRegressionTests {
 
             return null;
         }
+    }
+
+    private sealed class PrivateSegmentBlockHandler : HttpFileServerHandler {
+        public PrivateSegmentBlockHandler ( string root ) : base ( root ) { }
+
+        protected override bool IsRequestAllowed ( HttpRequest request, string requestPath ) {
+            string normalizedPath = requestPath.Replace ( '\\', '/' );
+            return !normalizedPath.Contains ( "/private/" );
+        }
+    }
+
+    private sealed class EnvFileBlockHandler : HttpFileServerHandler {
+        public EnvFileBlockHandler ( string root ) : base ( root ) { }
+
+        protected override bool IsRequestAllowed ( HttpRequest request, string requestPath ) {
+            // Windows trims trailing spaces and dots when opening a file (2026-12-26).
+            string normalizedPath = requestPath.TrimEnd ( ' ', '.' );
+            return !normalizedPath.EndsWith ( ".env", StringComparison.OrdinalIgnoreCase );
+        }
+    }
+
+    private sealed class SpaceAndPlusBlockHandler : HttpFileServerHandler {
+        public SpaceAndPlusBlockHandler ( string root ) : base ( root ) { }
+
+        protected override bool IsRequestAllowed ( HttpRequest request, string requestPath ) {
+            string normalizedPath = requestPath.Replace ( '\\', '/' );
+            return !normalizedPath.Contains ( "/private files/" )
+                   && !normalizedPath.Contains ( "/plus+dir/" );
+        }
+    }
+
+    private sealed class LegacyPrivateSegmentBlockHandler : HttpFileServerHandler {
+        public LegacyPrivateSegmentBlockHandler ( string root ) : base ( root ) { }
+
+        protected override bool IsRequestAllowed ( HttpRequest request ) =>
+            !request.Path.Contains ( "/private/" );
     }
 
     [TestMethod]
