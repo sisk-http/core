@@ -179,6 +179,131 @@ public sealed class BugFindingRegressionTests {
     }
 
     [TestMethod]
+    public void FileServerRootContainmentRejectsSiblingWithSamePrefix () {
+        string baseDirectory = Directory.CreateTempSubdirectory ( "sisk-file-root-boundary-" ).FullName;
+
+        try {
+            string root = Path.Combine ( baseDirectory, "public" );
+            string sibling = Path.Combine ( baseDirectory, "public-secret" );
+            Directory.CreateDirectory ( root );
+            Directory.CreateDirectory ( sibling );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+            File.WriteAllText ( Path.Combine ( sibling, "secret.txt" ), "SECRET" );
+
+            var handler = new RootBoundaryExposedHandler ( root );
+
+            Assert.IsTrue ( handler.Contained ( root ) );
+            Assert.IsFalse ( handler.ReparseBetween ( root ) );
+            Assert.IsTrue ( handler.Contained ( Path.Combine ( root, "ok.txt" ) ) );
+            Assert.IsFalse ( handler.ReparseBetween ( Path.Combine ( root, "ok.txt" ) ) );
+
+            Assert.IsFalse ( handler.Contained ( sibling ) );
+            Assert.IsTrue ( handler.ReparseBetween ( sibling ) );
+            Assert.IsFalse ( handler.Contained ( Path.Combine ( sibling, "secret.txt" ) ) );
+            Assert.IsTrue ( handler.ReparseBetween ( Path.Combine ( sibling, "secret.txt" ) ) );
+            Assert.IsFalse ( handler.Contained ( Path.Combine ( root, "..", "public-secret", "secret.txt" ) ) );
+            Assert.IsTrue ( handler.ReparseBetween ( Path.Combine ( root, "..", "public-secret", "secret.txt" ) ) );
+
+            Assert.IsFalse ( handler.Contained ( baseDirectory ) );
+            Assert.IsTrue ( handler.ReparseBetween ( baseDirectory ) );
+        }
+        finally {
+            Directory.Delete ( baseDirectory, recursive: true );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerCustomResolvePathRejectsSiblingRootEscape ( bool cadente ) {
+        string baseDirectory = Directory.CreateTempSubdirectory ( "sisk-file-root-boundary-http-" ).FullName;
+
+        try {
+            string root = Path.Combine ( baseDirectory, "public" );
+            string sibling = Path.Combine ( baseDirectory, "public-secret" );
+            Directory.CreateDirectory ( root );
+            Directory.CreateDirectory ( sibling );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+            File.WriteAllText ( Path.Combine ( sibling, "secret.txt" ), "SECRET" );
+
+            var customHandler = new CustomResolvePathHandler ( root ) {
+                AllowDirectoryListing = false,
+                AllowIndex = false
+            };
+
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/custom", customHandler ) ),
+                config => {
+                    config.ErrorsLogsStream = null;
+                    config.AccessLogsStream = null;
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+
+            var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+
+            string okResponse = await SendRawGetAsync ( baseUri, "/custom/ok.txt" );
+            int okHeadEnd = okResponse.IndexOf ( "\r\n\r\n", StringComparison.Ordinal );
+            Assert.IsTrue ( okHeadEnd > 0, okResponse );
+            StringAssert.StartsWith ( okResponse, "HTTP/1.1 200" );
+            Assert.AreEqual ( "OK", okResponse [ ( okHeadEnd + 4 ) .. ].TrimEnd ( '\r', '\n' ) );
+
+            string escapeResponse = await SendRawGetAsync ( baseUri, "/custom/..%2fpublic-secret%2fsecret.txt" );
+            StringAssert.StartsWith ( escapeResponse, "HTTP/1.1 404" );
+            Assert.IsFalse ( escapeResponse.Contains ( "SECRET", StringComparison.Ordinal ), escapeResponse );
+        }
+        finally {
+            Directory.Delete ( baseDirectory, recursive: true );
+        }
+    }
+
+    private static async Task<string> SendRawGetAsync ( Uri baseUri, string target ) {
+        using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
+        using var tcp = new TcpClient ();
+        await tcp.ConnectAsync ( baseUri.Host, baseUri.Port, cts.Token );
+        await using var stream = tcp.GetStream ();
+
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET {target} HTTP/1.1\r\nHost: {baseUri.Authority}\r\nConnection: close\r\n\r\n" ), cts.Token );
+
+        using var received = new MemoryStream ();
+        await stream.CopyToAsync ( received, cts.Token );
+        return Encoding.Latin1.GetString ( received.ToArray () );
+    }
+
+    private sealed class RootBoundaryExposedHandler : HttpFileServerHandler {
+        public RootBoundaryExposedHandler ( string root ) : base ( root ) { }
+
+        public bool Contained ( string path ) => IsPathContainedInRoot ( path );
+
+        public bool ReparseBetween ( string path ) => ContainsReparsePointBetweenRootAndPath ( path );
+    }
+
+    private sealed class CustomResolvePathHandler : HttpFileServerHandler {
+        public CustomResolvePathHandler ( string root ) : base ( root ) { }
+
+        protected override FileSystemInfo? ResolvePath ( string path ) {
+            string [] prefixParts = PathHelper.Split ( RoutePrefix );
+            string [] pathParts = PathHelper.Split ( path );
+            string relative = string.Join ( '/', pathParts.Skip ( prefixParts.Length ) );
+            string fullPath = Path.GetFullPath ( Path.Combine ( RootDirectoryPath, relative ) );
+
+            if (!IsPathContainedInRoot ( fullPath ) || ContainsReparsePointBetweenRootAndPath ( fullPath )) {
+                return null;
+            }
+
+            if (Directory.Exists ( fullPath )) {
+                return new DirectoryInfo ( fullPath );
+            }
+            else if (File.Exists ( fullPath )) {
+                return new FileInfo ( fullPath );
+            }
+
+            return null;
+        }
+    }
+
+    [TestMethod]
     [DataRow ( false )]
     [DataRow ( true )]
     public async Task FileServerNonAsciiAttachmentUsesRfc5987FileNameStar ( bool cadente ) {
