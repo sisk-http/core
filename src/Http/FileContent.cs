@@ -37,9 +37,16 @@ public sealed class FileContent : HttpContent {
 
         var mimeType = MimeHelper.GetMimeType ( File.Extension, DefaultMimeType );
         if (mimeType == DefaultMimeType) {
-            Headers.ContentDisposition = new System.Net.Http.Headers.ContentDispositionHeaderValue ( "attachment" ) {
-                FileName = File.Name
-            };
+            var contentDisposition = new System.Net.Http.Headers.ContentDispositionHeaderValue ( "attachment" );
+            // RFC 6266 §4.3 forbids RFC 2047 in filename and recommends RFC 5987 filename* for
+            // non-ASCII names; FileName also throws on quotes/control characters valid on Unix (2026-12-25).
+            if (IsAsciiSafeFileName ( File.Name )) {
+                contentDisposition.FileName = File.Name;
+            }
+            else {
+                contentDisposition.FileNameStar = File.Name;
+            }
+            Headers.ContentDisposition = contentDisposition;
         }
         else {
             Headers.ContentDisposition = new System.Net.Http.Headers.ContentDispositionHeaderValue ( "inline" );
@@ -108,6 +115,14 @@ public sealed class FileContent : HttpContent {
         ThrowIfFileNotFound ();
 
         length = File.Length;
+        return true;
+    }
+
+    private static bool IsAsciiSafeFileName ( string fileName ) {
+        foreach (char c in fileName) {
+            if (c < 0x20 || c > 0x7E || c == '"' || c == '\\')
+                return false;
+        }
         return true;
     }
 
