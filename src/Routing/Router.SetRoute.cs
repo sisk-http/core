@@ -476,10 +476,12 @@ public partial class Router {
             else if (attr is RequestHandlerAttribute rhattr) {
                 callerAttrReqHandlers.Add ( rhattr.Activate () );
             }
-            else if (attr is RouteMetadataAttribute rmattr) {
-                callerMetadata [ rmattr.Key ] = rmattr.Value;
-            }
         }
+
+        // RouteMetadata must be applied from the most-base to the most-derived type:
+        // GetCustomAttributes(true) returns derived attributes first, so applying them
+        // in reflection order would let base values overwrite derived ones (2026-12-26).
+        ApplyRouteMetadataFromHierarchy ( callerType, callerMetadata );
 
         for (int imethod = 0; imethod < methods.Length; imethod++) {
             MethodInfo method = methods [ imethod ];
@@ -507,10 +509,12 @@ public partial class Router {
                 else if (attrInstance is RouteAttribute routeAttributeItem) {
                     routeAttributes.Add ( routeAttributeItem );
                 }
-                else if (attrInstance is RouteMetadataAttribute routeMetadataItem) {
-                    routeMetadata [ routeMetadataItem.Key ] = routeMetadataItem.Value;
-                }
             }
+
+            // RouteMetadata must be applied from the base method to the most-derived
+            // override for the same reason as the class-level metadata above. Applying
+            // it after the class metadata copy preserves method-over-class precedence.
+            ApplyRouteMetadataFromHierarchy ( method, routeMetadata );
 
             foreach (var routeAttribute in routeAttributes) {
                 try {
@@ -552,6 +556,52 @@ public partial class Router {
                 catch (Exception ex) {
                     throw new InvalidOperationException ( SR.Format ( SR.Router_Set_Exception, method.DeclaringType?.FullName, method.Name ), ex );
                 }
+            }
+        }
+    }
+
+    // Applies RouteMetadata declared on each level of the type hierarchy, from the
+    // most-base to the most-derived type, so the most specific value wins for a key
+    // while distinct keys from every level coexist (2026-12-26, SISK-ROUTING-METADATA-001).
+    private static void ApplyRouteMetadataFromHierarchy ( Type type, Dictionary<string, object?> metadata ) {
+        List<Type> hierarchy = new List<Type> ();
+
+        for (Type? current = type; current is not null && current != typeof ( object ); current = current.BaseType) {
+            hierarchy.Add ( current );
+        }
+
+        for (int i = hierarchy.Count - 1; i >= 0; i--) {
+            foreach (RouteMetadataAttribute attribute in hierarchy [ i ].GetCustomAttributes ( typeof ( RouteMetadataAttribute ), inherit: false )) {
+                metadata [ attribute.Key ] = attribute.Value;
+            }
+        }
+    }
+
+    // Applies RouteMetadata declared on each level of the method override chain, from
+    // the base definition to the most-derived override, so an override value wins over
+    // the base method value for the same key (2026-12-26, SISK-ROUTING-METADATA-001).
+    private static void ApplyRouteMetadataFromHierarchy ( MethodInfo method, Dictionary<string, object?> metadata ) {
+        List<MethodInfo> overrideChain = new List<MethodInfo> ();
+        MethodInfo current = method;
+
+        while (true) {
+            overrideChain.Add ( current );
+
+            MethodInfo baseDefinition = current.GetBaseDefinition ();
+            bool isBaseDefinition =
+                baseDefinition.MetadataToken == current.MetadataToken &&
+                baseDefinition.DeclaringType == current.DeclaringType;
+
+            if (isBaseDefinition) {
+                break;
+            }
+
+            current = baseDefinition;
+        }
+
+        for (int i = overrideChain.Count - 1; i >= 0; i--) {
+            foreach (RouteMetadataAttribute attribute in overrideChain [ i ].GetCustomAttributes ( typeof ( RouteMetadataAttribute ), inherit: false )) {
+                metadata [ attribute.Key ] = attribute.Value;
             }
         }
     }
