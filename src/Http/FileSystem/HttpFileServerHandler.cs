@@ -161,8 +161,32 @@ public class HttpFileServerHandler {
     /// </summary>
     /// <param name="request">The HTTP request to inspect.</param>
     /// <returns><see langword="true"/> to allow the request; otherwise, <see langword="false"/>.</returns>
+    /// <remarks>
+    /// <see cref="HttpRequest.Path"/> may still contain percent-encoded characters for reserved
+    /// characters (for example <c>%2F</c>, <c>%20</c>, or UTF-8 sequences). For path-based checks,
+    /// override <see cref="IsRequestAllowed(HttpRequest, string)"/> instead, which receives the
+    /// decoded path that is passed to <see cref="ResolvePath(string)"/>.
+    /// </remarks>
     protected virtual bool IsRequestAllowed ( HttpRequest request ) {
         return true;
+    }
+
+    /// <summary>
+    /// Determines whether the incoming HTTP request is allowed to proceed, based on the decoded request path.
+    /// </summary>
+    /// <param name="request">The HTTP request to inspect.</param>
+    /// <param name="requestPath">
+    /// The decoded request path (<c>Uri.UnescapeDataString(request.Path)</c>) that will be passed to <see cref="ResolvePath(string)"/>.
+    /// </param>
+    /// <returns><see langword="true"/> to allow the request; otherwise, <see langword="false"/>.</returns>
+    /// <remarks>
+    /// Override this overload for path-based allow/deny checks: unlike <see cref="HttpRequest.Path"/>,
+    /// <paramref name="requestPath"/> has percent-encoded characters decoded, so checks against it
+    /// cannot be bypassed with encoded variants of the same path. The default implementation delegates
+    /// to <see cref="IsRequestAllowed(HttpRequest)"/> for backward compatibility with existing subclasses.
+    /// </remarks>
+    protected virtual bool IsRequestAllowed ( HttpRequest request, string requestPath ) {
+        return IsRequestAllowed ( request );
     }
 
     /// <summary>
@@ -317,11 +341,12 @@ public class HttpFileServerHandler {
     /// <returns>An <see cref="HttpResponse"/> containing the requested resource, a directory listing, or an error status.</returns>
     public virtual HttpResponse HandleRequest ( HttpRequest request ) {
 
-        if (!IsRequestAllowed ( request )) {
+        string requestPath = Uri.UnescapeDataString ( request.Path );
+
+        if (!IsRequestAllowed ( request, requestPath )) {
             return new HttpResponse ( System.Net.HttpStatusCode.Forbidden );
         }
 
-        string requestPath = Uri.UnescapeDataString ( request.Path );
         var resolvedEntry = ResolvePath ( requestPath );
 
         if (resolvedEntry is DirectoryInfo dirInfo) {
