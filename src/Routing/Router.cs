@@ -276,8 +276,7 @@ namespace Sisk.Core.Routing {
                     bool methodMatched =
                         I.Method == RouteMethod.Any ||
                         J.Method == RouteMethod.Any ||
-                        I.Method.HasFlag ( J.Method ) ||
-                        J.Method.HasFlag ( I.Method );
+                        ( I.Method & J.Method ) != 0;
 
                     if (methodMatched && HttpStringInternals.IsRoutePatternMatch ( I.Path, J.Path,
                         MatchRoutesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal )) {
