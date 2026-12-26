@@ -413,6 +413,162 @@ public sealed class RouteMatchingTests {
         }
     }
 
+    private static HttpResponse NamedRouteResponse ( string name ) => new HttpResponse ( name ) {
+        Headers = new () { [ "X-Route" ] = name }
+    };
+
+    private static string GetSingleHeader ( HttpResponseMessage response, string name ) {
+        Assert.IsTrue ( response.Headers.TryGetValues ( name, out var values ), $"Missing header {name}." );
+        return values.Single ();
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task HeadExplicitRouteWinsOverEarlierGetRoute ( bool cadente ) {
+        using var host = TestHost.Start ( r => {
+            r.MapGet ( "/get-first", ( HttpRequest req ) => NamedRouteResponse ( "get-first" ) );
+            r.MapHead ( "/get-first", ( HttpRequest req ) => NamedRouteResponse ( "head-second" ) );
+        }, config => {
+            if (cadente)
+                config.Engine = new CadenteHttpServerEngine ();
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var headResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Head, "get-first" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, headResponse.StatusCode );
+        Assert.AreEqual ( "head-second", GetSingleHeader ( headResponse, "X-Route" ) );
+
+        using var getResponse = await client.GetAsync ( "get-first" );
+        Assert.AreEqual ( HttpStatusCode.OK, getResponse.StatusCode );
+        Assert.AreEqual ( "get-first", GetSingleHeader ( getResponse, "X-Route" ) );
+        Assert.AreEqual ( "get-first", await getResponse.Content.ReadAsStringAsync () );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task HeadExplicitRouteWinsOverEarlierGetPostRoute ( bool cadente ) {
+        using var host = TestHost.Start ( r => {
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/combo-first", ( HttpRequest req ) => NamedRouteResponse ( "combo-first" ) ) );
+            r.MapHead ( "/combo-first", ( HttpRequest req ) => NamedRouteResponse ( "combo-head-second" ) );
+        }, config => {
+            if (cadente)
+                config.Engine = new CadenteHttpServerEngine ();
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var headResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Head, "combo-first" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, headResponse.StatusCode );
+        Assert.AreEqual ( "combo-head-second", GetSingleHeader ( headResponse, "X-Route" ) );
+
+        using var getResponse = await client.GetAsync ( "combo-first" );
+        Assert.AreEqual ( HttpStatusCode.OK, getResponse.StatusCode );
+        Assert.AreEqual ( "combo-first", GetSingleHeader ( getResponse, "X-Route" ) );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task HeadExplicitRouteWinsWhenRegisteredBeforeGetRoute ( bool cadente ) {
+        using var host = TestHost.Start ( r => {
+            r.MapHead ( "/head-first", ( HttpRequest req ) => NamedRouteResponse ( "head-first" ) );
+            r.MapGet ( "/head-first", ( HttpRequest req ) => NamedRouteResponse ( "get-second" ) );
+            r.Map ( new Route ( RouteMethod.Head | RouteMethod.Post, "/head-combo-first", ( HttpRequest req ) => NamedRouteResponse ( "head-combo-first" ) ) );
+            r.MapGet ( "/head-combo-first", ( HttpRequest req ) => NamedRouteResponse ( "head-combo-get-second" ) );
+        }, config => {
+            if (cadente)
+                config.Engine = new CadenteHttpServerEngine ();
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var headResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Head, "head-first" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, headResponse.StatusCode );
+        Assert.AreEqual ( "head-first", GetSingleHeader ( headResponse, "X-Route" ) );
+
+        using var getResponse = await client.GetAsync ( "head-first" );
+        Assert.AreEqual ( HttpStatusCode.OK, getResponse.StatusCode );
+        Assert.AreEqual ( "get-second", GetSingleHeader ( getResponse, "X-Route" ) );
+        Assert.AreEqual ( "get-second", await getResponse.Content.ReadAsStringAsync () );
+
+        using var headComboResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Head, "head-combo-first" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, headComboResponse.StatusCode );
+        Assert.AreEqual ( "head-combo-first", GetSingleHeader ( headComboResponse, "X-Route" ) );
+
+        using var headComboGetResponse = await client.GetAsync ( "head-combo-first" );
+        Assert.AreEqual ( HttpStatusCode.OK, headComboGetResponse.StatusCode );
+        Assert.AreEqual ( "head-combo-get-second", GetSingleHeader ( headComboGetResponse, "X-Route" ) );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task HeadFallsBackToGetRouteWhenNoExplicitHeadRouteExists ( bool cadente ) {
+        using var host = TestHost.Start ( r => {
+            r.MapGet ( "/get-only", ( HttpRequest req ) => NamedRouteResponse ( "get-only" ) );
+            r.MapAny ( "/any", ( HttpRequest req ) => NamedRouteResponse ( "any" ) );
+        }, config => {
+            if (cadente)
+                config.Engine = new CadenteHttpServerEngine ();
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var headResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Head, "get-only" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, headResponse.StatusCode );
+        Assert.AreEqual ( "get-only", GetSingleHeader ( headResponse, "X-Route" ) );
+
+        using var anyHeadResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Head, "any" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, anyHeadResponse.StatusCode );
+        Assert.AreEqual ( "any", GetSingleHeader ( anyHeadResponse, "X-Route" ) );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task HeadOnlyRouteRejectsGetAndPost ( bool cadente ) {
+        using var host = TestHost.Start ( r => {
+            r.MapHead ( "/head-only", ( HttpRequest req ) => NamedRouteResponse ( "head-only" ) );
+        }, config => {
+            if (cadente)
+                config.Engine = new CadenteHttpServerEngine ();
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var headResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Head, "head-only" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, headResponse.StatusCode );
+        Assert.AreEqual ( "head-only", GetSingleHeader ( headResponse, "X-Route" ) );
+
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, ( await client.GetAsync ( "head-only" ) ).StatusCode );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, ( await client.PostAsync ( "head-only", null ) ).StatusCode );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task HeadFallbackToGetRoutePreservesRouteParameters ( bool cadente ) {
+        using var host = TestHost.Start ( r => {
+            r.MapGet ( "/tpl/<id>", ( HttpRequest req ) => {
+                string id = req.RouteParameters [ "id" ].GetString () ?? "";
+                return new HttpResponse ( id ) {
+                    Headers = new () { [ "X-Route" ] = "tpl-get", [ "X-Id" ] = id }
+                };
+            } );
+        }, config => {
+            if (cadente)
+                config.Engine = new CadenteHttpServerEngine ();
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var headResponse = await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Head, "tpl/42" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, headResponse.StatusCode );
+        Assert.AreEqual ( "tpl-get", GetSingleHeader ( headResponse, "X-Route" ) );
+        Assert.AreEqual ( "42", GetSingleHeader ( headResponse, "X-Id" ) );
+
+        using var getResponse = await client.GetAsync ( "tpl/42" );
+        Assert.AreEqual ( HttpStatusCode.OK, getResponse.StatusCode );
+        Assert.AreEqual ( "42", await getResponse.Content.ReadAsStringAsync () );
+    }
+
     sealed class DelegateRoute : Route {
         readonly Func<string, Router, RouteMatch> matcher;
         readonly bool isStatic;
