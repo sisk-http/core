@@ -8,6 +8,7 @@
 // Repository:  https://github.com/sisk-http/core
 
 using Sisk.Core.Entity;
+using Sisk.Core.Helpers;
 using Sisk.Core.Routing;
 
 namespace Sisk.Core.Http {
@@ -32,7 +33,26 @@ namespace Sisk.Core.Http {
 
         /// <inheritdoc/>
         public bool Equals ( ListeningHost? other ) {
-            return other != null && GetHashCode () == other.GetHashCode ();
+            if (ReferenceEquals ( this, other ))
+                return true;
+            if (other is null || _ports.Count != other._ports.Count)
+                return false;
+
+            // 2026-12-23: ListeningPort.Equals compares hashes, so count the actual endpoint values.
+            var counts = new Dictionary<(string Hostname, ushort Port, bool Secure, string Path), int> ();
+            foreach (var port in _ports) {
+                var key = (port.Hostname, port.Port, port.Secure, port.Path);
+                counts [ key ] = counts.GetValueOrDefault ( key ) + 1;
+            }
+
+            foreach (var port in other._ports) {
+                var key = (port.Hostname, port.Port, port.Secure, port.Path);
+                if (!counts.TryGetValue ( key, out int count ) || count == 0)
+                    return false;
+
+                counts [ key ] = count - 1;
+            }
+            return true;
         }
 
         /// <summary>
@@ -41,7 +61,8 @@ namespace Sisk.Core.Http {
         public override int GetHashCode () {
             int hashCode = 9999;
             foreach (var port in _ports) {
-                hashCode ^= port.GetHashCode ();
+                ulong portHash = HashCodeHelper.Combine ( port.Hostname, port.Port, port.Secure, port.Path );
+                hashCode = unchecked ( hashCode + portHash.GetHashCode () );
             }
             return hashCode;
         }
