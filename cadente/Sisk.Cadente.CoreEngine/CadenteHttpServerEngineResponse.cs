@@ -113,7 +113,7 @@ namespace Sisk.Cadente.CoreEngine {
         public override void Dispose () => CompleteResponse ( publish: false );
 
         /// <inheritdoc/>
-        protected override void CloseAndPublish () => CompleteResponse ( publish: true );
+        protected internal override void CloseAndPublish () => CompleteResponse ( publish: true );
 
         private void CompleteResponse ( bool publish ) {
             try {
