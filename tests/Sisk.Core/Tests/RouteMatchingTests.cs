@@ -142,6 +142,96 @@ public sealed class RouteMatchingTests {
     }
 
     [TestMethod]
+    public void CombinedGetPostRouteCollidesWithGetRoute () {
+        AssertStart ( r => {
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+            r.MapGet ( "/x", ( HttpRequest req ) => new HttpResponse () );
+        }, shouldThrow: true );
+    }
+
+    [TestMethod]
+    public void CombinedGetPostRouteCollidesWithPostRoute () {
+        AssertStart ( r => {
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+            r.MapPost ( "/x", ( HttpRequest req ) => new HttpResponse () );
+        }, shouldThrow: true );
+    }
+
+    [TestMethod]
+    public void CombinedGetPostRouteCollidesWithGetPostPutRoute () {
+        AssertStart ( r => {
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post | RouteMethod.Put, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+        }, shouldThrow: true );
+    }
+
+    [TestMethod]
+    public void CombinedGetPostRouteDoesNotCollideWithPutRoute () {
+        AssertStart ( r => {
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+            r.MapPut ( "/x", ( HttpRequest req ) => new HttpResponse () );
+        }, shouldThrow: false );
+    }
+
+    [TestMethod]
+    public void CombinedGetPostRouteDoesNotCollideWithDifferentTemplateRoute () {
+        AssertStart ( r => {
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+            r.MapGet ( "/x/<id>", ( HttpRequest req ) => new HttpResponse () );
+        }, shouldThrow: false );
+    }
+
+    [TestMethod]
+    public void CombinedGetPostRouteCollidesWithGetRouteWhenIgnoringCase () {
+        AssertStart ( r => {
+            r.MatchRoutesIgnoreCase = true;
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+            r.MapGet ( "/X", ( HttpRequest req ) => new HttpResponse () );
+        }, shouldThrow: true );
+    }
+
+    [TestMethod]
+    public void GetRouteCollidesWithCombinedGetPostRouteInReverseOrder () {
+        AssertStart ( r => {
+            r.MapGet ( "/x", ( HttpRequest req ) => new HttpResponse () );
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+        }, shouldThrow: true );
+    }
+
+    [TestMethod]
+    public void GetAndPostRoutesDoNotCollideOnSamePath () {
+        AssertStart ( r => {
+            r.MapGet ( "/x", ( HttpRequest req ) => new HttpResponse () );
+            r.MapPost ( "/x", ( HttpRequest req ) => new HttpResponse () );
+        }, shouldThrow: false );
+    }
+
+    [TestMethod]
+    public void PartiallyOverlappingMethodFlagsCollideOnSamePath () {
+        AssertStart ( r => {
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+            r.Map ( new Route ( RouteMethod.Post | RouteMethod.Put, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+        }, shouldThrow: true );
+    }
+
+    [TestMethod]
+    public void PartiallyOverlappingMethodFlagsCollideInReverseOrder () {
+        AssertStart ( r => {
+            r.Map ( new Route ( RouteMethod.Post | RouteMethod.Put, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+        }, shouldThrow: true );
+    }
+
+    [TestMethod]
+    public void CombinedGetPostRouteDoesNotCollideWhenCollisionCheckIsDisabled () {
+        AssertStart ( r => {
+            r.CheckForRouteCollisions = false;
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/x", ( HttpRequest req ) => new HttpResponse () ) );
+            r.MapGet ( "/x", ( HttpRequest req ) => new HttpResponse () );
+        }, shouldThrow: false );
+    }
+
+    [TestMethod]
     public void StaticRoutesTakePrecedenceOverDynamicRoutes () {
         var router = new Router ();
         var regexRoute = new RegexRoute ( RouteMethod.Get, "^/users/me$", req => new HttpResponse () );
