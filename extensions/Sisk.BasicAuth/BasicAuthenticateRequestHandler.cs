@@ -7,6 +7,7 @@
 // File name:   BasicAuthenticateRequestHandler.cs
 // Repository:  https://github.com/sisk-http/core
 
+using System.Text;
 using Sisk.Core.Http;
 using Sisk.Core.Routing;
 
@@ -139,10 +140,24 @@ public class BasicAuthenticateRequestHandler : IRequestHandler {
         if (scheme.Equals ( "Basic", StringComparison.OrdinalIgnoreCase ) == false)
             return null;
 
-        var credentialsParts = s [ (schemeSeparator + 1).. ].Split ( ':' );
-        if (credentialsParts.Length != 2)
+        var token = s [ (schemeSeparator + 1).. ].Trim ();
+        if (token.Length == 0)
             return null;
 
-        return new BasicAuthenticationCredentials ( credentialsParts [ 0 ], credentialsParts [ 1 ] );
+        // RFC 7617 requires the credentials to be base64-encoded as user-id:password.
+        string decodedCredentials;
+        try {
+            decodedCredentials = Encoding.UTF8.GetString ( Convert.FromBase64String ( token ) );
+        }
+        catch (FormatException) {
+            return null;
+        }
+
+        // The user-id cannot contain ':', but the password may, so split on the first ':' only.
+        var credentialsSeparator = decodedCredentials.IndexOf ( ':' );
+        if (credentialsSeparator == -1)
+            return null;
+
+        return new BasicAuthenticationCredentials ( decodedCredentials [ 0..credentialsSeparator ], decodedCredentials [ (credentialsSeparator + 1).. ] );
     }
 }
