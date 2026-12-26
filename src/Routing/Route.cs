@@ -93,12 +93,13 @@ namespace Sisk.Core.Routing {
         /// </summary>
         /// <remarks>
         /// Static routes are matched before non-static routes, are validated for route collisions and receive
-        /// the router <see cref="Router.Prefix"/>. Non-static routes, such as <see cref="RegexRoute"/> and
-        /// <see cref="PrefixRoute"/>, interpret their path dynamically: they are matched after every static route,
-        /// in their registration order, and are not validated for route collisions. Routes which override
-        /// <see cref="Match"/> with a different semantic than route templates should also override this property.
+        /// the router <see cref="Router.Prefix"/>. Non-static routes, such as <see cref="RegexRoute"/>,
+        /// <see cref="PrefixRoute"/> and routes using <see cref="AnyPath"/>, interpret their path dynamically:
+        /// they are matched after every static route, in their registration order, and are not validated for
+        /// route collisions. Routes which override <see cref="Match"/> with a different semantic than route
+        /// templates should also override this property.
         /// </remarks>
-        public virtual bool IsStatic => true;
+        public virtual bool IsStatic => Path != AnyPath;
 
         /// <summary>
         /// Gets or sets the function that is called after the route is matched with the request.
