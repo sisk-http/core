@@ -119,7 +119,14 @@ public sealed class IniReader : IDisposable {
 
             if (valueInitial [ 0 ] == Token.STRING_QUOTE_1) {
                 if (valueInitial.Length > 1 && valueInitial.EndsWith ( Token.STRING_QUOTE_1 )) {
-                    return (propertyName, valueInitial [ 1..^1 ]);
+                    // 2026-12-27: only strip the surrounding quotes when they are the only two
+                    // occurrences of the quote character; otherwise the value is a literal that
+                    // contains quotes and must be preserved as-is.
+                    if (valueInitial.AsSpan ().Count ( Token.STRING_QUOTE_1 ) == 2) {
+                        return (propertyName, valueInitial [ 1..^1 ]);
+                    }
+
+                    return (propertyName, valueInitial);
                 }
                 else {
                     string valueParsed = ParseValue ( valueInitial, Token.STRING_QUOTE_1 );
@@ -128,7 +135,12 @@ public sealed class IniReader : IDisposable {
             }
             else if (valueInitial [ 0 ] == Token.STRING_QUOTE_2) {
                 if (valueInitial.Length > 1 && valueInitial.EndsWith ( Token.STRING_QUOTE_2 )) {
-                    return (propertyName, valueInitial [ 1..^1 ]);
+                    // 2026-12-27: same rule as single quotes above.
+                    if (valueInitial.AsSpan ().Count ( Token.STRING_QUOTE_2 ) == 2) {
+                        return (propertyName, valueInitial [ 1..^1 ]);
+                    }
+
+                    return (propertyName, valueInitial);
                 }
                 else {
                     string valueParsed = ParseValue ( valueInitial, Token.STRING_QUOTE_2 );
@@ -193,7 +205,13 @@ public sealed class IniReader : IDisposable {
         string? line;
         while ((line = reader.ReadLine ()) != null) {
 
-            if (line.IndexOf ( eof ) is { } endOfLine and >= 0) {
+            // 2026-12-27: when the line ends with the closing quote, the last occurrence is the
+            // real terminator; internal quotes must not truncate the value.
+            int endOfLine = line.EndsWith ( eof )
+                ? line.LastIndexOf ( eof )
+                : line.IndexOf ( eof );
+
+            if (endOfLine >= 0) {
                 sb.AppendLine ( line [ ..endOfLine ] );
                 break;
             }
