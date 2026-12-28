@@ -7,6 +7,7 @@
 // File name:   RouteMatchingTests.cs
 // Repository:  https://github.com/sisk-http/core
 
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -167,6 +168,28 @@ public sealed class RouteMatchingTests {
 
         regexRoute.Path = @"^/other$";
         Assert.IsTrue ( regexRoute.Match ( "/other", new Router () ).Success );
+    }
+
+    [TestMethod]
+    [DataRow ( "tr-TR" )]
+    [DataRow ( "az-Latn-AZ" )]
+    public void RegexRouteIgnoreCaseIsCultureInvariant ( string cultureName ) {
+        CultureInfo originalCulture = CultureInfo.CurrentCulture;
+        CultureInfo originalUICulture = CultureInfo.CurrentUICulture;
+        try {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo ( cultureName );
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo ( cultureName );
+
+            var regexRoute = new RegexRoute ( RouteMethod.Get, @"^/billing$", req => new HttpResponse () );
+
+            Assert.IsTrue ( regexRoute.Match ( "/billing", new Router () { MatchRoutesIgnoreCase = true } ).Success );
+            Assert.IsTrue ( regexRoute.Match ( "/BILLING", new Router () { MatchRoutesIgnoreCase = true } ).Success );
+            Assert.IsFalse ( regexRoute.Match ( "/BILLING", new Router () ).Success );
+        }
+        finally {
+            CultureInfo.CurrentCulture = originalCulture;
+            CultureInfo.CurrentUICulture = originalUICulture;
+        }
     }
 
     [TestMethod]
