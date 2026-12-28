@@ -11,6 +11,7 @@ using System.Collections;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Sisk.Core.Http;
 
 namespace Sisk.Core.Routing;
@@ -51,6 +52,47 @@ public partial class Router {
         else {
             return method.HasFlag ( RouteMethod.Any );
         }
+    }
+
+    // Builds the RFC 9110 Allow value from the union of the RouteMethod flags of every
+    // route whose path matched. HEAD is included when a route accepts GET, mirroring
+    // IsMethodMatching; RouteMethod.Any already contains every known flag, so unknown
+    // methods (e.g. PROPFIND) never appear in the header.
+    private static string BuildAllowHeaderValue ( RouteMethod allowedMethods ) {
+        StringBuilder builder = new ();
+
+        void Append ( RouteMethod method, string name ) {
+            if (!allowedMethods.HasFlag ( method ))
+                return;
+
+            if (builder.Length > 0)
+                builder.Append ( ", " );
+
+            builder.Append ( name );
+        }
+
+        Append ( RouteMethod.Get, "GET" );
+        Append ( RouteMethod.Post, "POST" );
+        Append ( RouteMethod.Put, "PUT" );
+        Append ( RouteMethod.Patch, "PATCH" );
+        Append ( RouteMethod.Delete, "DELETE" );
+        Append ( RouteMethod.Head, "HEAD" );
+        Append ( RouteMethod.Options, "OPTIONS" );
+        Append ( RouteMethod.Query, "QUERY" );
+
+        return builder.ToString ();
+    }
+
+    private static void ApplyAllowHeader ( HttpResponse? response, RouteMethod allowedMethods ) {
+        if (response is null || allowedMethods == (RouteMethod) 0)
+            return;
+
+        // A custom error handler may set Allow explicitly (in Headers or in the
+        // content headers); never overwrite it.
+        if (response.GetHeaderValue ( HttpKnownHeaderNames.Allow ) is not null)
+            return;
+
+        response.Headers.Allow = BuildAllowHeaderValue ( allowedMethods );
     }
 
     internal bool InvokeRequestHandlerGroup ( RequestHandlerExecutionMode mode, ReadOnlySpan<IRequestHandler> baseLists, ReadOnlySpan<IRequestHandler> bypassList, HttpRequest request, HttpContext context, out HttpResponse? result, out Exception? exception ) {
@@ -110,6 +152,7 @@ public partial class Router {
 
         Route? matchedRoute = null;
         Route? optionsCandidateRoute = null;
+        RouteMethod allowedMethods = (RouteMethod) 0;
         RouteMatchResult matchResult = RouteMatchResult.NotMatched;
         Exception? handledException = null;
 
@@ -130,6 +173,14 @@ public partial class Router {
             }
 
             matchResult = RouteMatchResult.PathMatched;
+
+            // Accumulate every method accepted by a path-matching route so the 405 and
+            // synthetic OPTIONS responses can advertise Allow. HEAD is accepted by GET
+            // routes, mirroring IsMethodMatching.
+            allowedMethods |= route.Method;
+            if (route.Method.HasFlag ( RouteMethod.Get )) {
+                allowedMethods |= RouteMethod.Head;
+            }
 
             if (!IsMethodMatching ( request.Method.Method, route.Method )) {
                 if (request.Method == HttpMethod.Options) {
@@ -177,16 +228,27 @@ public partial class Router {
             }
         }
         else if (matchResult == RouteMatchResult.OptionsMatched) {
-            return new RouterExecutionResult ( new HttpResponse ( HttpStatusCode.OK ), optionsCandidateRoute, matchResult, null );
+            HttpResponse optionsResponse = new HttpResponse ( HttpStatusCode.OK );
+            ApplyAllowHeader ( optionsResponse, allowedMethods );
+            return new RouterExecutionResult ( optionsResponse, optionsCandidateRoute, matchResult, null );
         }
         else if (matchResult == RouteMatchResult.PathMatched) {
             context.MatchedRoute = matchedRoute;
+            HttpResponse methodNotAllowedResponse;
             if (MethodNotAllowedErrorHandler is not null) {
-                return new RouterExecutionResult ( MethodNotAllowedErrorHandler ( context ), matchedRoute, matchResult, null );
+                methodNotAllowedResponse = MethodNotAllowedErrorHandler ( context );
             }
             else {
-                return new RouterExecutionResult ( new HttpResponse ( HttpStatusCode.MethodNotAllowed ), matchedRoute, matchResult, null );
+                methodNotAllowedResponse = new HttpResponse ( HttpStatusCode.MethodNotAllowed );
             }
+
+            // Only 405 responses must advertise Allow (RFC 9110 §15.5.6); a custom handler
+            // returning another status may deliberately not reveal allowed methods.
+            if (methodNotAllowedResponse.Status.StatusCode == (int) HttpStatusCode.MethodNotAllowed) {
+                ApplyAllowHeader ( methodNotAllowedResponse, allowedMethods );
+            }
+
+            return new RouterExecutionResult ( methodNotAllowedResponse, matchedRoute, matchResult, null );
         }
         else if (matchResult == RouteMatchResult.FullyMatched && matchedRoute is not null) {
             context.MatchedRoute = matchedRoute;
