@@ -93,6 +93,72 @@ public sealed class RouteMatchingTests {
     }
 
     [TestMethod]
+    public void RouterLookupMatchesCombinedRouteMethodFlags () {
+        var router = new Router ();
+        var combinedRoute = new Route ( RouteMethod.Get | RouteMethod.Post, "/combo", ( HttpRequest req ) => new HttpResponse () );
+
+        router.Map ( combinedRoute );
+
+        Assert.IsTrue ( router.IsDefined ( RouteMethod.Get, "/combo" ) );
+        Assert.IsTrue ( router.IsDefined ( RouteMethod.Post, "/combo" ) );
+        Assert.IsFalse ( router.IsDefined ( RouteMethod.Put, "/combo" ) );
+        Assert.AreSame ( combinedRoute, router.GetRouteFromPath ( RouteMethod.Get, "/combo" ) );
+        Assert.AreSame ( combinedRoute, router.GetRouteFromPath ( RouteMethod.Post, "/combo" ) );
+        Assert.AreSame ( combinedRoute, router.GetRouteFromPath ( RouteMethod.Get | RouteMethod.Post, "/combo" ) );
+        Assert.AreSame ( combinedRoute, router.GetRouteFromPath ( RouteMethod.Get | RouteMethod.Post | RouteMethod.Put, "/combo" ) );
+        Assert.AreSame ( combinedRoute, router.GetRouteFromPath ( RouteMethod.Any, "/combo" ) );
+    }
+
+    [TestMethod]
+    public void RouterLookupMatchesPartialOverlapWithCombinedRouteMethodFlags () {
+        var router = new Router ();
+        var combinedRoute = new Route ( RouteMethod.Post | RouteMethod.Put, "/combo", ( HttpRequest req ) => new HttpResponse () );
+
+        router.Map ( combinedRoute );
+
+        Assert.IsTrue ( router.IsDefined ( RouteMethod.Post, "/combo" ) );
+        Assert.IsTrue ( router.IsDefined ( RouteMethod.Put, "/combo" ) );
+        Assert.IsFalse ( router.IsDefined ( RouteMethod.Delete, "/combo" ) );
+        Assert.AreSame ( combinedRoute, router.GetRouteFromPath ( RouteMethod.Get | RouteMethod.Post, "/combo" ) );
+    }
+
+    [TestMethod]
+    public void RouterLookupMatchesPartialOverlapWithSingleRouteMethod () {
+        var router = new Router ();
+        var getRoute = new Route ( RouteMethod.Get, "/combo", ( HttpRequest req ) => new HttpResponse () );
+
+        router.Map ( getRoute );
+
+        Assert.IsTrue ( router.IsDefined ( RouteMethod.Get | RouteMethod.Post, "/combo" ) );
+        Assert.AreSame ( getRoute, router.GetRouteFromPath ( RouteMethod.Get | RouteMethod.Post, "/combo" ) );
+        Assert.IsFalse ( router.IsDefined ( RouteMethod.Post, "/combo" ) );
+    }
+
+    [TestMethod]
+    public void RouterLookupMatchesCombinedRouteMethodFlagsIgnoringCase () {
+        var router = new Router () { MatchRoutesIgnoreCase = true };
+        var combinedRoute = new Route ( RouteMethod.Get | RouteMethod.Post, "/Combo", ( HttpRequest req ) => new HttpResponse () );
+
+        router.Map ( combinedRoute );
+
+        Assert.IsTrue ( router.IsDefined ( RouteMethod.Get, "/combo" ) );
+        Assert.IsTrue ( router.IsDefined ( RouteMethod.Post, "/combo" ) );
+        Assert.AreSame ( combinedRoute, router.GetRouteFromPath ( RouteMethod.Post, "/combo" ) );
+    }
+
+    [TestMethod]
+    public async Task CombinedRouteMethodFlagsDispatchGetAndPostOnly () {
+        using var host = TestHost.Start ( r => {
+            r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/combo", ( HttpRequest req ) => new HttpResponse ( "combo" ) ) );
+        } );
+        using var client = TestHost.CreateClient ( host );
+
+        Assert.AreEqual ( HttpStatusCode.OK, ( await client.GetAsync ( "combo" ) ).StatusCode );
+        Assert.AreEqual ( HttpStatusCode.OK, ( await client.PostAsync ( "combo", null ) ).StatusCode );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, ( await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Put, "combo" ) ) ).StatusCode );
+    }
+
+    [TestMethod]
     public void RegexRouteCacheFollowsRouterCaseOption () {
         var regexRoute = new RegexRoute ( RouteMethod.Get, @"^/files$", req => new HttpResponse () );
 
