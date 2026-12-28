@@ -31,7 +31,12 @@ public sealed class BasicAuthenticationCredentials : IEquatable<BasicAuthenticat
 
     /// <inheritdoc/>
     public bool Equals ( BasicAuthenticationCredentials? other ) {
-        return GetHashCode () == other?.GetHashCode ();
+        // Compare values, not hashes: distinct credentials can share a hash code,
+        // and hash equality must never imply credential equality.
+        // Decision: 2026-12-26 (SISK-BASICAUTH-EQUALS-001).
+        return other is not null
+            && UserId == other.UserId
+            && Password == other.Password;
     }
 
     /// <inheritdoc/>
