@@ -90,7 +90,7 @@ public partial class Router {
             throw new InvalidOperationException ( SR.Router_ReadOnlyException );
         }
 
-        if (route.IsStatic && Prefix is string prefix) {
+        if (Prefix is string prefix && (route.IsStatic || route.IsWildcard)) {
             route.Path = PathUtility.CombinePaths ( prefix, route.Path );
         }
 
@@ -584,7 +584,9 @@ public partial class Router {
             bool methodMatch =
                 method == RouteMethod.Any || r.Method == RouteMethod.Any ||
                 ( method & r.Method ) != 0;
-            bool pathMatch = HttpStringInternals.IsRoutePatternMatch ( r.Path, path, MatchRoutesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal );
+            bool pathMatch = r.IsWildcard
+                ? r.Match ( path, this ).Success
+                : HttpStringInternals.IsRoutePatternMatch ( r.Path, path, MatchRoutesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal );
 
             if (pathMatch & methodMatch) {
                 return r;
