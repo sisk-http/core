@@ -460,7 +460,8 @@ public partial class Router {
     private void SetObjectInternal ( MethodInfo [] methods, Type callerType, object? instance ) {
         RouterModule? rmodule = instance as RouterModule;
 
-        // get caller prefix from RoutePrefix first, or router module
+        // RouterModule.Prefix (including empty) overrides RoutePrefixAttribute; the attribute
+        // is only used when the module prefix is null (or there is no router module).
         object [] callerTypeLevelHandlers = callerType.GetCustomAttributes ( true );
         List<IRequestHandler> callerAttrReqHandlers = new List<IRequestHandler> ( callerTypeLevelHandlers.Length );
         Dictionary<string, object?> callerMetadata = new Dictionary<string, object?> ( StringComparer.OrdinalIgnoreCase );
@@ -471,7 +472,9 @@ public partial class Router {
             object attr = callerTypeLevelHandlers [ i ];
 
             if (attr is RoutePrefixAttribute rprefix) {
-                prefix = rprefix.Prefix;
+                if (prefix is null) {
+                    prefix = rprefix.Prefix;
+                }
             }
             else if (attr is RequestHandlerAttribute rhattr) {
                 callerAttrReqHandlers.Add ( rhattr.Activate () );

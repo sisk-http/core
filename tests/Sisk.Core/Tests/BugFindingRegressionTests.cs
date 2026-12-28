@@ -637,6 +637,60 @@ public sealed class BugFindingRegressionTests {
         StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://localhost:{port}/application/x" ) ), "\r\n\r\nb" );
     }
 
+    [TestMethod]
+    public void RouterModulePrefixPropertyOverridesRoutePrefixAttribute () {
+        var router = new Router ();
+        router.MapInstance ( new AttrAndPropertyPrefixModule () { Prefix = "/prop" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/prop/attr-prop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixHasPrefixOverridesRoutePrefixAttribute () {
+        var router = new Router ();
+        router.MapInstance ( new HasPrefixModule () );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/hasprop/attr-hasprop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixAttributeOnlyModuleUsesAttributePrefix () {
+        var router = new Router ();
+        router.MapInstance ( new AttributeOnlyPrefixModule () );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/attr/only-attr", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixPropertyOnlyModuleUsesPropertyPrefix () {
+        var router = new Router ();
+        router.MapInstance ( new PropertyOnlyPrefixModule () { Prefix = "/prop" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/prop/only-prop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixOverridesRoutePrefixAttributeWithRouterPrefix () {
+        var router = new Router () { Prefix = "/api" };
+        router.MapInstance ( new AttrAndPropertyPrefixModule () { Prefix = "/prop" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/api/prop/attr-prop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixDerivedOverridesBaseRoutePrefixAttribute () {
+        var router = new Router ();
+        router.MapInstance ( new DerivedPrefixModule () { Prefix = "/derived" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/derived/base-route", route.Path );
+    }
+
     private static async Task<string> SendRawGetAsync ( Uri uri ) {
         using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
         using var tcp = new TcpClient ();
@@ -652,6 +706,42 @@ public sealed class BugFindingRegressionTests {
 
         StringAssert.StartsWith ( raw, "HTTP/1.1 200" );
         return raw;
+    }
+
+    [RoutePrefix ( "/attr" )]
+    private sealed class AttrAndPropertyPrefixModule : RouterModule {
+        [RouteGet ( "/attr-prop" )]
+        public HttpResponse AttrProp ( HttpRequest req ) => new HttpResponse ( "attr-prop" );
+    }
+
+    [RoutePrefix ( "/attr" )]
+    private sealed class HasPrefixModule : RouterModule {
+        public HasPrefixModule () {
+            HasPrefix ( "/hasprop" );
+        }
+
+        [RouteGet ( "/attr-hasprop" )]
+        public HttpResponse AttrHasProp ( HttpRequest req ) => new HttpResponse ( "attr-hasprop" );
+    }
+
+    [RoutePrefix ( "/attr" )]
+    private sealed class AttributeOnlyPrefixModule : RouterModule {
+        [RouteGet ( "/only-attr" )]
+        public HttpResponse OnlyAttr ( HttpRequest req ) => new HttpResponse ( "only-attr" );
+    }
+
+    private sealed class PropertyOnlyPrefixModule : RouterModule {
+        [RouteGet ( "/only-prop" )]
+        public HttpResponse OnlyProp ( HttpRequest req ) => new HttpResponse ( "only-prop" );
+    }
+
+    [RoutePrefix ( "/base" )]
+    private abstract class BasePrefixModule : RouterModule {
+        [RouteGet ( "/base-route" )]
+        public HttpResponse BaseRoute ( HttpRequest req ) => new HttpResponse ( "base-route" );
+    }
+
+    private sealed class DerivedPrefixModule : BasePrefixModule {
     }
 
     private sealed class ThrowingRequestHandler : RequestHandler {
