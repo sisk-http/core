@@ -9,7 +9,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using System.Web;
 using Sisk.Core.Entity;
 using Sisk.Core.Http;
 using Sisk.Core.Http.FileSystem;
@@ -563,7 +562,9 @@ public partial class Router {
     private HttpResponse RewriteHandler ( string rewriteInto, HttpRequest request ) {
         string newPath = rewriteInto;
         foreach (StringValue item in request.RouteParameters) {
-            newPath = newPath.Replace ( $"<{item.Name}>", HttpUtility.UrlEncode ( item.Value ), MatchRoutesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal );
+            // Rewrite targets are paths, so encode with path semantics: space becomes
+            // %20 (not '+') and a literal '+' becomes %2B.
+            newPath = newPath.Replace ( $"<{item.Name}>", Uri.EscapeDataString ( item.Value ?? string.Empty ), MatchRoutesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal );
         }
 
         return new HttpResponse () {
