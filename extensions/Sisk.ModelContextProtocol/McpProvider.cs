@@ -351,7 +351,8 @@ public sealed class McpProvider {
             string? bodyName = method == "tools/call" && bodyNameValue.Type == JsonValueType.String
                 ? bodyNameValue.GetString ()
                 : null;
-            if (nameHeader is { } && nameHeader.StartsWith ( "=?base64?", StringComparison.Ordinal ) && nameHeader.EndsWith ( "?=", StringComparison.Ordinal )) {
+            // 2026-12-26: the empty encoded word =?base64?= (10 chars) makes the slice 9..8 throw ArgumentOutOfRangeException, which escaped the FormatException-only catch and surfaced as HTTP 500. Requiring Length > 10 leaves it to the mismatch check below (-32020/400).
+            if (nameHeader is { Length: > 10 } && nameHeader.StartsWith ( "=?base64?", StringComparison.Ordinal ) && nameHeader.EndsWith ( "?=", StringComparison.Ordinal )) {
                 try {
                     nameHeader = Encoding.UTF8.GetString ( Convert.FromBase64String ( nameHeader [ 9..^2 ] ) );
                 }
