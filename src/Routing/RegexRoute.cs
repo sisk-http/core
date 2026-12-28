@@ -68,7 +68,7 @@ public sealed class RegexRoute : Route {
             NameValueCollection query = new NameValueCollection ();
             for (int i = 0; i < test.Groups.Count; i++) {
                 Group group = test.Groups [ i ];
-                if (group.Index.ToString ( provider: null ) == group.Name)
+                if (group.Name == i.ToString ( provider: null ))
                     continue;
                 query.Add ( group.Name, group.Value );
             }
