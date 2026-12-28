@@ -270,6 +270,57 @@ public sealed class BugFindingRegressionTests {
     }
 
     [TestMethod]
+    [DataRow ( 204, false, false )]
+    [DataRow ( 204, true, false )]
+    [DataRow ( 204, true, true )]
+    [DataRow ( 304, false, false )]
+    [DataRow ( 304, true, false )]
+    [DataRow ( 304, true, true )]
+    public async Task Status204And304DoNotWriteBodyOnTheWire ( int status, bool cadente, bool chunked ) {
+        using var host = TestHost.Start (
+            router => {
+                router.MapGet ( "/status", ( HttpRequest req ) => new HttpResponse ( status, new StringContent ( "LEAKED-BODY" ) ) {
+                    SendChunked = chunked
+                } );
+                router.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+
+        var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+        using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
+        using var tcp = new TcpClient ();
+        await tcp.ConnectAsync ( baseUri.Host, baseUri.Port, cts.Token );
+        await using var stream = tcp.GetStream ();
+        using var reader = new StreamReader ( stream, Encoding.Latin1 );
+
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET /status HTTP/1.1\r\nHost: {baseUri.Authority}\r\n\r\n" ), cts.Token );
+        StringAssert.StartsWith ( await reader.ReadLineAsync ( cts.Token ), $"HTTP/1.1 {status} " );
+
+        while (true) {
+            string? header = await reader.ReadLineAsync ( cts.Token );
+            Assert.IsNotNull ( header, "Connection closed before the end of the response headers." );
+            if (header.Length == 0)
+                break;
+
+            // 2026-12-28: HttpListener can add Content-Length: 0 when closing an empty response.
+            if (cadente) {
+                Assert.IsFalse ( header.StartsWith ( "Content-Length:", StringComparison.OrdinalIgnoreCase ), header );
+                Assert.IsFalse ( header.StartsWith ( "Transfer-Encoding:", StringComparison.OrdinalIgnoreCase ), header );
+            }
+        }
+
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET /ok HTTP/1.1\r\nHost: {baseUri.Authority}\r\nConnection: close\r\n\r\n" ), cts.Token );
+        string nextResponse = await reader.ReadToEndAsync ( cts.Token );
+        Assert.IsTrue ( nextResponse.StartsWith ( "HTTP/1.1 200 ", StringComparison.Ordinal ), nextResponse );
+        StringAssert.EndsWith ( nextResponse, "\r\n\r\nok" );
+    }
+
+    [TestMethod]
     public void FileServerRootContainmentRejectsSiblingWithSamePrefix () {
         string baseDirectory = Directory.CreateTempSubdirectory ( "sisk-file-root-boundary-" ).FullName;
 
