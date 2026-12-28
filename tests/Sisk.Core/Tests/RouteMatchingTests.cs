@@ -528,6 +528,114 @@ public sealed class RouteMatchingTests {
         Assert.AreEqual ( HttpStatusCode.OK, ( await client.SendAsync ( new HttpRequestMessage ( HttpMethod.Options, "m" ) ) ).StatusCode );
     }
 
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task HeadPrefersExplicitRouteRegardlessOfRegistrationOrder ( bool cadente ) {
+        static HttpResponse GetAction ( HttpRequest req ) => new HttpResponse ( "get" ).WithHeader ( "X-Route", "get" );
+        static HttpResponse HeadAction ( HttpRequest req ) => new HttpResponse ( "head" ).WithHeader ( "X-Route", "head" );
+
+        using var host = TestHost.Start (
+            r => {
+                r.MapGet ( "/get-first", GetAction );
+                r.MapHead ( "/get-first", HeadAction );
+                r.MapHead ( "/head-first", HeadAction );
+                r.MapGet ( "/head-first", GetAction );
+
+                r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/get-post", GetAction ) );
+                r.MapHead ( "/get-post", HeadAction );
+                r.MapGet ( "/head-post", GetAction );
+                r.Map ( new Route ( RouteMethod.Head | RouteMethod.Post, "/head-post", HeadAction ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        foreach (string target in new [] { "get-first", "head-first", "get-post", "head-post" }) {
+            using var request = new HttpRequestMessage ( HttpMethod.Head, target );
+            using var response = await client.SendAsync ( request );
+            Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode, target );
+            Assert.AreEqual ( "head", response.Headers.GetValues ( "X-Route" ).Single (), target );
+            Assert.AreEqual ( "get", await client.GetStringAsync ( target ), target );
+        }
+
+        using var getPost = await client.PostAsync ( "get-post", null );
+        using var headPost = await client.PostAsync ( "head-post", null );
+        Assert.AreEqual ( "get", await getPost.Content.ReadAsStringAsync () );
+        Assert.AreEqual ( "head", await headPost.Content.ReadAsStringAsync () );
+    }
+
+    [TestMethod]
+    [DataRow ( false, "items/a+b%2Bc", "get", "id=a+b+c" )]
+    [DataRow ( true, "items/a+b%2Bc", "get", "id=a+b+c" )]
+    [DataRow ( false, "items/special", "head", "name=special" )]
+    [DataRow ( true, "items/special", "head", "name=special" )]
+    [DataRow ( false, "dynamic/special", "head", "name=special" )]
+    [DataRow ( true, "dynamic/special", "head", "name=special" )]
+    [DataRow ( false, "combo/42", "get-post", "id=42" )]
+    [DataRow ( true, "combo/42", "get-post", "id=42" )]
+    [DataRow ( false, "any/42", "any", "id=42" )]
+    [DataRow ( true, "any/42", "any", "id=42" )]
+    public async Task HeadUsesOnlyParametersOfExplicitRouteOrFirstGetFallback (
+        bool cadente,
+        string target,
+        string expectedRoute,
+        string expectedParameters ) {
+        static HttpResponse Capture ( HttpRequest req, string route ) {
+            var parameters = req.RouteParameters;
+            var pairs = parameters.Keys.Select ( key => $"{key}={parameters [ key ].GetString ()}" );
+            return new HttpResponse ()
+                .WithHeader ( "X-Route", route )
+                .WithHeader ( "X-Parameters", string.Join ( ",", pairs ) );
+        }
+
+        using var host = TestHost.Start (
+            r => {
+                r.MapGet ( "/items/<id>", ( HttpRequest req ) => Capture ( req, "get" ) );
+                r.Map ( new RegexRoute ( RouteMethod.Get, @"^/items/(?<slug>.+)$", req => Capture ( req, "regex" ) ) );
+                r.Map ( new PrefixRoute ( RouteMethod.Any, "/dynamic", null, req => new HttpResponse ( 404 ), null ) );
+                r.Map ( new RegexRoute ( RouteMethod.Head, @"^/(?:items|dynamic)/(?<name>special)$", req => Capture ( req, "head" ) ) );
+
+                r.Map ( new Route ( RouteMethod.Get | RouteMethod.Post, "/combo/<id>", ( HttpRequest req ) => Capture ( req, "get-post" ) ) );
+                r.MapAny ( "/any/<id>", ( HttpRequest req ) => Capture ( req, "any" ) );
+                r.Map ( new PrefixRoute ( RouteMethod.Any, "/", null, req => new HttpResponse ( 404 ), null ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var request = new HttpRequestMessage ( HttpMethod.Head, target );
+        using var response = await client.SendAsync ( request );
+        Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode );
+        Assert.AreEqual ( expectedRoute, response.Headers.GetValues ( "X-Route" ).Single () );
+        Assert.AreEqual ( expectedParameters, response.Headers.GetValues ( "X-Parameters" ).Single () );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task HeadOnlyRouteRejectsGetAndPost ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => r.MapHead ( "/head-only", ( HttpRequest req ) => new HttpResponse () ),
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        using var request = new HttpRequestMessage ( HttpMethod.Head, "head-only" );
+        using var head = await client.SendAsync ( request );
+        using var get = await client.GetAsync ( "head-only" );
+        using var post = await client.PostAsync ( "head-only", null );
+        Assert.AreEqual ( HttpStatusCode.OK, head.StatusCode );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, get.StatusCode );
+        Assert.AreEqual ( HttpStatusCode.MethodNotAllowed, post.StatusCode );
+    }
+
     static string? GetAllowHeader ( HttpResponseMessage response ) {
         if (response.Headers.TryGetValues ( "Allow", out var values ))
             return string.Join ( ", ", values );

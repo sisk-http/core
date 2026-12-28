@@ -152,6 +152,7 @@ public partial class Router {
 
         Route? matchedRoute = null;
         Route? optionsCandidateRoute = null;
+        RouteMatch? selectedMatch = null;
         RouteMethod allowedMethods = (RouteMethod) 0;
         RouteMatchResult matchResult = RouteMatchResult.NotMatched;
         Exception? handledException = null;
@@ -164,7 +165,11 @@ public partial class Router {
         for (int i = 0; i < rspan.Length; i++) {
             ref Route route = ref Unsafe.Add ( ref rPointer, i );
 
-            // test path
+            // 2026-12-28: a later catch-all must not take HEAD away from a specific GET.
+            bool explicitHead = route.Method != RouteMethod.Any && route.Method.HasFlag ( RouteMethod.Head );
+            if (matchedRoute is not null && !explicitHead)
+                continue;
+
             string reqUrlTest = request.Path;
             RouteMatch pathTest = route.Match ( reqUrlTest, this );
 
@@ -189,15 +194,23 @@ public partial class Router {
                 continue;
             }
 
-            if (pathTest.Parameters is not null) {
-                var keys = pathTest.Parameters.Keys;
+            matchedRoute = route;
+            selectedMatch = pathTest;
+            if (request.Method != HttpMethod.Head || explicitHead)
+                break;
+        }
+
+        if (selectedMatch is not null) {
+            matchResult = RouteMatchResult.FullyMatched;
+            if (selectedMatch.Parameters is { } parameters) {
+                var keys = parameters.Keys;
 
                 for (int j = 0; j < keys.Count; j++) {
                     string? name = keys [ j ];
                     if (string.IsNullOrEmpty ( name ))
                         continue;
 
-                    string? value = pathTest.Parameters [ name ];
+                    string? value = parameters [ name ];
                     if (string.IsNullOrEmpty ( value ))
                         continue;
 
@@ -209,10 +222,6 @@ public partial class Router {
 
                 request.RouteParameters.MakeReadOnly ();
             }
-
-            matchResult = RouteMatchResult.FullyMatched;
-            matchedRoute = route;
-            break;
         }
 
         if (matchResult == RouteMatchResult.PathMatched && optionsCandidateRoute is not null) {
