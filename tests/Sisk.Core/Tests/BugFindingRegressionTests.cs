@@ -10,6 +10,7 @@
 using System.Collections.Specialized;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using Sisk.Cadente.CoreEngine;
 using Sisk.Core.Entity;
@@ -635,6 +636,26 @@ public sealed class BugFindingRegressionTests {
         Assert.AreEqual ( HttpServerExecutionStatus.DnsUnknownHost, results [ 0 ].Status );
         Assert.IsNull ( results [ 1 ].ServerException );
         Assert.AreEqual ( HttpServerExecutionStatus.Executed, results [ 1 ].Status );
+    }
+
+    [TestMethod]
+    public void EmptySubjectDoesNotMatchWildcardDnsPattern () {
+        Assert.IsTrue ( InvokeIsDnsMatch ( "*", "localhost" ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "*", "" ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "*", null ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "*", "   " ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "localhost", "" ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "localhost", null ) );
+        Assert.IsTrue ( InvokeIsDnsMatch ( "localhost", "localhost" ) );
+    }
+
+    private static bool InvokeIsDnsMatch ( string wildcardPattern, string? subject ) {
+        Type internalsType = typeof ( HttpServer ).Assembly.GetTypes ().Single ( t => t.Name == "HttpStringInternals" );
+        MethodInfo? method = internalsType.GetMethod ( "IsDnsMatch", BindingFlags.Public | BindingFlags.Static );
+        Assert.IsNotNull ( method );
+        object? result = method!.Invoke ( null, [ wildcardPattern, subject ] );
+        Assert.IsInstanceOfType<bool> ( result );
+        return (bool) result!;
     }
 
     private static async Task<IReadOnlyList<HttpServerExecutionResult>> WaitForResultsAsync ( CollectingRequestCloseHandler handler, int expectedCount ) {
