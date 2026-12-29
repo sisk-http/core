@@ -265,6 +265,8 @@ public partial class HttpServer {
                 }
             }
 
+            dnsSafeHost ??= string.Empty;
+
             // detect the listening host for this listener
             ListeningHost? matchedListeningHost = _onlyListeningHost
                 ?? currentConfig.ListeningHosts.GetRequestMatchingListeningHost ( dnsSafeHost, baseRequest.Url!.AbsolutePath, baseRequest.LocalEndPoint.Port );
