@@ -220,6 +220,7 @@ public partial class HttpServer {
         using HttpContext? srContext = new HttpContext ( this );
         bool closeStream = true;
 
+        HttpContext? previousContext = HttpContext._context.Value;
         HttpContext._context.Value = srContext;
 
         var currentConfig = ServerConfiguration;
@@ -561,6 +562,9 @@ finishSending:
                 errorLogStream?.WriteException ( ex, SR.Httpserver_RequestCloseHandlingException );
             }
             finally {
+                // Restore before completing waiters so an inline continuation does not observe the finished request context.
+                HttpContext._context.Value = previousContext;
+
                 if (syncCompletionSources.TryPop ( out var pendingSyncCompletionSource )) {
                     pendingSyncCompletionSource.TrySetResult ( executionResult );
                 }
