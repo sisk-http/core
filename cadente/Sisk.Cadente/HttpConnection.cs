@@ -161,7 +161,7 @@ sealed class HttpConnection : IDisposable, IAsyncDisposable {
             }
 
             if (!managedSession.ResponseHeadersAlreadySent) {
-                managedSession.Response.Headers.Set ( EmptyContentLengthHeader );
+                managedSession.Response.PrepareEmptyResponse ();
 
                 await managedSession.WriteHttpResponseHeadersAsync ();
             }

@@ -85,7 +85,7 @@ public sealed class HttpHostContext {
             }
 
             PrepareResponseConnectionHeader ();
-            Response.Headers.Set ( HttpConnection.EmptyContentLengthHeader );
+            Response.PrepareEmptyResponse ();
             WriteHttpResponseHeaders ();
         }
 
@@ -407,16 +407,24 @@ public sealed class HttpHostContext {
             await _baseOutputStream.WriteAsync ( content, cancellationToken ).ConfigureAwait ( false );
         }
 
+        internal void PrepareEmptyResponse () {
+            if (StatusForbidsResponseBody ( StatusCode )) {
+                Headers.Remove ( HttpHeaderName.ContentLength );
+                Headers.Remove ( HttpHeaderName.TransferEncoding );
+            }
+            else {
+                Headers.Set ( HttpConnection.EmptyContentLengthHeader );
+            }
+        }
+
         private void PrepareResponseStream ( bool chunked ) {
             if (headersSent) {
                 throw new InvalidOperationException ( SR.HttpHostContext_HeadersAlreadySent );
             }
 
             if (StatusForbidsResponseBody ( StatusCode )) {
-                // RFC 9110: 6.4.1 (204) and 15.4.5 (304) forbid a response body; sending one
-                // desynchronizes keep-alive connections that don't expect it after those statuses.
-                Headers.Remove ( HttpHeaderName.ContentLength );
-                Headers.Remove ( HttpHeaderName.TransferEncoding );
+                // 2026-12-28: even a chunk terminator would corrupt the next keep-alive response.
+                PrepareEmptyResponse ();
             }
             else if (chunked) {
                 Headers.Set ( new HttpHeader ( HttpHeaderName.TransferEncoding, "chunked" ) );

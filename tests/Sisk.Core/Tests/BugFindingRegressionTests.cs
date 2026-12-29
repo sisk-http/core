@@ -7,11 +7,13 @@
 // File name:   BugFindingRegressionTests.cs
 // Repository:  https://github.com/sisk-http/core
 
+using System.Collections.Specialized;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Sisk.Cadente.CoreEngine;
 using Sisk.Core.Entity;
+using Sisk.Core.Helpers;
 using Sisk.Core.Http;
 using Sisk.Core.Http.FileSystem;
 using Sisk.Core.Http.Handlers;
@@ -22,6 +24,48 @@ namespace tests.Tests;
 
 [TestClass]
 public sealed class BugFindingRegressionTests {
+
+    [TestMethod]
+    public void ListeningHostDuplicatePortsDoNotCancelOut () {
+        var port = new ListeningPort ( 8080 );
+        var repeated = new ListeningHost ( port, port );
+        var empty = new ListeningHost ();
+
+        Assert.AreNotEqual ( repeated, empty );
+        Assert.AreNotEqual ( repeated.GetHashCode (), empty.GetHashCode () );
+    }
+
+    [TestMethod]
+    public void ListeningHostEqualityIgnoresPortOrder () {
+        var first = new ListeningPort ( 8080 );
+        var second = new ListeningPort ( 8081 );
+        var forward = new ListeningHost ( first, second );
+        var reverse = new ListeningHost ( second, first );
+
+        Assert.AreEqual ( forward, reverse );
+        Assert.AreEqual ( forward.GetHashCode (), reverse.GetHashCode () );
+    }
+
+    [TestMethod]
+    public void ListeningHostEqualityDistinguishesPortsAndTheirCounts () {
+        var first = new ListeningPort ( 8080 );
+        var second = new ListeningPort ( 8081 );
+
+        Assert.AreNotEqual ( new ListeningHost ( first ), new ListeningHost ( second ) );
+        Assert.AreNotEqual ( new ListeningHost ( first, first, second ), new ListeningHost ( first, second, second ) );
+    }
+
+    [TestMethod]
+    public void ListeningHostRepositoryAcceptsEmptyHostAfterDuplicatePorts () {
+        var port = new ListeningPort ( 8080 );
+        var repository = new ListeningHostRepository ();
+        repository.Add ( new ListeningHost ( port, port ) );
+
+        var empty = new ListeningHost ();
+        Assert.IsFalse ( repository.Contains ( empty ) );
+        repository.Add ( empty );
+        Assert.AreEqual ( 2, repository.Count );
+    }
 
     [TestMethod]
     public async Task MapOptionsRegisteredAfterAnotherMethodIsExecuted () {
@@ -144,6 +188,54 @@ public sealed class BugFindingRegressionTests {
     [TestMethod]
     [DataRow ( false )]
     [DataRow ( true )]
+    public async Task FileServerDirectoryListingEncodesSpaceAsPercent20 ( bool cadente ) {
+        var root = Directory.CreateTempSubdirectory ( "sisk-file-listing-" );
+        try {
+            File.WriteAllText ( Path.Combine ( root.FullName, "a b.txt" ), "space" );
+            File.WriteAllText ( Path.Combine ( root.FullName, "c+d.txt" ), "plus" );
+            var docs = root.CreateSubdirectory ( "my docs" );
+            File.WriteAllText ( Path.Combine ( docs.FullName, "café & tea.txt" ), "nested" );
+
+            var handler = new HttpFileServerHandler ( root.FullName ) {
+                AllowDirectoryListing = true,
+                AllowIndex = false
+            };
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", handler ) ),
+                config => {
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+            using var client = TestHost.CreateClient ( host );
+
+            const string spaceHref = "/static/a%20b.txt";
+            const string plusHref = "/static/c%2Bd.txt";
+            const string docsHref = "/static/my%20docs";
+            string listing = await client.GetStringAsync ( "/static" );
+            StringAssert.Contains ( listing, $"href=\"{spaceHref}\"" );
+            Assert.IsFalse ( listing.Contains ( "href=\"/static/a+b.txt\"" ) );
+            StringAssert.Contains ( listing, $"href=\"{plusHref}\"", StringComparison.OrdinalIgnoreCase );
+            StringAssert.Contains ( listing, $"href=\"{docsHref}\"" );
+
+            using var response = await client.GetAsync ( spaceHref );
+            Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode );
+            Assert.AreEqual ( "space", await response.Content.ReadAsStringAsync () );
+            Assert.AreEqual ( "plus", await client.GetStringAsync ( plusHref ) );
+
+            const string nestedHref = "/static/my%20docs/caf%C3%A9%20%26%20tea.txt";
+            string nested = await client.GetStringAsync ( docsHref );
+            StringAssert.Contains ( nested, $"href=\"{nestedHref}\"" );
+            StringAssert.Contains ( nested, "href=\"/static/\"" );
+            Assert.AreEqual ( "nested", await client.GetStringAsync ( nestedHref ) );
+        }
+        finally {
+            root.Delete ( recursive: true );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
     public async Task FileServerHeadOnMediaFileDoesNotWriteBody ( bool cadente ) {
         string root = Directory.CreateTempSubdirectory ( "sisk-file-head-" ).FullName;
         File.WriteAllBytes ( Path.Combine ( root, "v.mp4" ), new byte [ 300_000 ] );
@@ -175,6 +267,256 @@ public sealed class BugFindingRegressionTests {
         StringAssert.StartsWith ( headHeaders, "HTTP/1.1 200" );
         StringAssert.Contains ( headHeaders.ToLowerInvariant (), "content-length: 300000" );
         Assert.AreEqual ( headEnd + 4, raw.Length );
+    }
+
+    [TestMethod]
+    [DataRow ( 204, false, false )]
+    [DataRow ( 204, true, false )]
+    [DataRow ( 204, true, true )]
+    [DataRow ( 304, false, false )]
+    [DataRow ( 304, true, false )]
+    [DataRow ( 304, true, true )]
+    public async Task Status204And304DoNotWriteBodyOnTheWire ( int status, bool cadente, bool chunked ) {
+        using var host = TestHost.Start (
+            router => {
+                router.MapGet ( "/status", ( HttpRequest req ) => new HttpResponse ( status, new StringContent ( "LEAKED-BODY" ) ) {
+                    SendChunked = chunked
+                } );
+                router.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+
+        var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+        using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
+        using var tcp = new TcpClient ();
+        await tcp.ConnectAsync ( baseUri.Host, baseUri.Port, cts.Token );
+        await using var stream = tcp.GetStream ();
+        using var reader = new StreamReader ( stream, Encoding.Latin1 );
+
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET /status HTTP/1.1\r\nHost: {baseUri.Authority}\r\n\r\n" ), cts.Token );
+        StringAssert.StartsWith ( await reader.ReadLineAsync ( cts.Token ), $"HTTP/1.1 {status} " );
+
+        while (true) {
+            string? header = await reader.ReadLineAsync ( cts.Token );
+            Assert.IsNotNull ( header, "Connection closed before the end of the response headers." );
+            if (header.Length == 0)
+                break;
+
+            // 2026-12-28: HttpListener can add Content-Length: 0 when closing an empty response.
+            if (cadente) {
+                Assert.IsFalse ( header.StartsWith ( "Content-Length:", StringComparison.OrdinalIgnoreCase ), header );
+                Assert.IsFalse ( header.StartsWith ( "Transfer-Encoding:", StringComparison.OrdinalIgnoreCase ), header );
+            }
+        }
+
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET /ok HTTP/1.1\r\nHost: {baseUri.Authority}\r\nConnection: close\r\n\r\n" ), cts.Token );
+        string nextResponse = await reader.ReadToEndAsync ( cts.Token );
+        Assert.IsTrue ( nextResponse.StartsWith ( "HTTP/1.1 200 ", StringComparison.Ordinal ), nextResponse );
+        StringAssert.EndsWith ( nextResponse, "\r\n\r\nok" );
+    }
+
+    [TestMethod]
+    public void FileServerRootContainmentRejectsSiblingWithSamePrefix () {
+        string baseDirectory = Directory.CreateTempSubdirectory ( "sisk-file-root-boundary-" ).FullName;
+
+        try {
+            string root = Path.Combine ( baseDirectory, "public" );
+            string sibling = Path.Combine ( baseDirectory, "public-secret" );
+            Directory.CreateDirectory ( root );
+            Directory.CreateDirectory ( sibling );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+            File.WriteAllText ( Path.Combine ( sibling, "secret.txt" ), "SECRET" );
+
+            var handler = new RootBoundaryExposedHandler ( root );
+
+            Assert.IsTrue ( handler.Contained ( root ) );
+            Assert.IsFalse ( handler.ReparseBetween ( root ) );
+            Assert.IsTrue ( handler.Contained ( Path.Combine ( root, "ok.txt" ) ) );
+            Assert.IsFalse ( handler.ReparseBetween ( Path.Combine ( root, "ok.txt" ) ) );
+
+            Assert.IsFalse ( handler.Contained ( sibling ) );
+            Assert.IsTrue ( handler.ReparseBetween ( sibling ) );
+            Assert.IsFalse ( handler.Contained ( Path.Combine ( sibling, "secret.txt" ) ) );
+            Assert.IsTrue ( handler.ReparseBetween ( Path.Combine ( sibling, "secret.txt" ) ) );
+            Assert.IsFalse ( handler.Contained ( Path.Combine ( root, "..", "public-secret", "secret.txt" ) ) );
+            Assert.IsTrue ( handler.ReparseBetween ( Path.Combine ( root, "..", "public-secret", "secret.txt" ) ) );
+
+            Assert.IsFalse ( handler.Contained ( baseDirectory ) );
+            Assert.IsTrue ( handler.ReparseBetween ( baseDirectory ) );
+        }
+        finally {
+            Directory.Delete ( baseDirectory, recursive: true );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerCustomResolvePathRejectsSiblingRootEscape ( bool cadente ) {
+        string baseDirectory = Directory.CreateTempSubdirectory ( "sisk-file-root-boundary-http-" ).FullName;
+
+        try {
+            string root = Path.Combine ( baseDirectory, "public" );
+            string sibling = Path.Combine ( baseDirectory, "public-secret" );
+            Directory.CreateDirectory ( root );
+            Directory.CreateDirectory ( sibling );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+            File.WriteAllText ( Path.Combine ( sibling, "secret.txt" ), "SECRET" );
+
+            var customHandler = new CustomResolvePathHandler ( root ) {
+                AllowDirectoryListing = false,
+                AllowIndex = false
+            };
+
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/custom", customHandler ) ),
+                config => {
+                    config.ErrorsLogsStream = null;
+                    config.AccessLogsStream = null;
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+
+            var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+
+            string okResponse = await SendRawGetAsync ( baseUri, "/custom/ok.txt" );
+            int okHeadEnd = okResponse.IndexOf ( "\r\n\r\n", StringComparison.Ordinal );
+            Assert.IsTrue ( okHeadEnd > 0, okResponse );
+            StringAssert.StartsWith ( okResponse, "HTTP/1.1 200" );
+            Assert.AreEqual ( "OK", okResponse [ ( okHeadEnd + 4 ) .. ].TrimEnd ( '\r', '\n' ) );
+
+            string escapeResponse = await SendRawGetAsync ( baseUri, "/custom/..%2fpublic-secret%2fsecret.txt" );
+            StringAssert.StartsWith ( escapeResponse, "HTTP/1.1 404" );
+            Assert.IsFalse ( escapeResponse.Contains ( "SECRET", StringComparison.Ordinal ), escapeResponse );
+        }
+        finally {
+            Directory.Delete ( baseDirectory, recursive: true );
+        }
+    }
+
+    private static async Task<string> SendRawGetAsync ( Uri baseUri, string target ) {
+        using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
+        using var tcp = new TcpClient ();
+        await tcp.ConnectAsync ( baseUri.Host, baseUri.Port, cts.Token );
+        await using var stream = tcp.GetStream ();
+
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET {target} HTTP/1.1\r\nHost: {baseUri.Authority}\r\nConnection: close\r\n\r\n" ), cts.Token );
+
+        using var received = new MemoryStream ();
+        await stream.CopyToAsync ( received, cts.Token );
+        return Encoding.Latin1.GetString ( received.ToArray () );
+    }
+
+    private sealed class RootBoundaryExposedHandler : HttpFileServerHandler {
+        public RootBoundaryExposedHandler ( string root ) : base ( root ) { }
+
+        public bool Contained ( string path ) => IsPathContainedInRoot ( path );
+
+        public bool ReparseBetween ( string path ) => ContainsReparsePointBetweenRootAndPath ( path );
+    }
+
+    private sealed class CustomResolvePathHandler : HttpFileServerHandler {
+        public CustomResolvePathHandler ( string root ) : base ( root ) { }
+
+        protected override FileSystemInfo? ResolvePath ( string path ) {
+            string [] prefixParts = PathHelper.Split ( RoutePrefix );
+            string [] pathParts = PathHelper.Split ( path );
+            string relative = string.Join ( '/', pathParts.Skip ( prefixParts.Length ) );
+            string fullPath = Path.GetFullPath ( Path.Combine ( RootDirectoryPath, relative ) );
+
+            if (!IsPathContainedInRoot ( fullPath ) || ContainsReparsePointBetweenRootAndPath ( fullPath )) {
+                return null;
+            }
+
+            if (Directory.Exists ( fullPath )) {
+                return new DirectoryInfo ( fullPath );
+            }
+            else if (File.Exists ( fullPath )) {
+                return new FileInfo ( fullPath );
+            }
+
+            return null;
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerNonAsciiAttachmentUsesRfc5987FileNameStar ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-cd-" ).FullName;
+        File.WriteAllText ( Path.Combine ( root, "ação.qqq" ), "non-ascii" );
+        File.WriteAllText ( Path.Combine ( root, "normal.qqq" ), "ascii" );
+
+        using var host = TestHost.Start (
+            r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", root ) ),
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        var nonAscii = await client.GetAsync ( "static/" + Uri.EscapeDataString ( "ação.qqq" ) );
+        Assert.AreEqual ( HttpStatusCode.OK, nonAscii.StatusCode );
+        string nonAsciiDisposition = nonAscii.Content.Headers.GetValues ( "Content-Disposition" ).Single ();
+        StringAssert.Contains ( nonAsciiDisposition, "filename*=utf-8''a%C3%A7%C3%A3o.qqq" );
+        Assert.IsFalse ( nonAsciiDisposition.Contains ( "=?utf-8?B?", StringComparison.Ordinal ), nonAsciiDisposition );
+        Assert.AreEqual ( "non-ascii", await nonAscii.Content.ReadAsStringAsync () );
+
+        var ascii = await client.GetAsync ( "static/normal.qqq" );
+        Assert.AreEqual ( HttpStatusCode.OK, ascii.StatusCode );
+        string asciiDisposition = ascii.Content.Headers.GetValues ( "Content-Disposition" ).Single ();
+        StringAssert.Contains ( asciiDisposition, "filename=normal.qqq" );
+        Assert.IsFalse ( asciiDisposition.Contains ( "filename*=", StringComparison.Ordinal ), asciiDisposition );
+        Assert.AreEqual ( "ascii", await ascii.Content.ReadAsStringAsync () );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerUppercaseExtensionsResolveMimeTypeCaseInsensitively ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-mime-" ).FullName;
+        File.WriteAllText ( Path.Combine ( root, "README.TXT" ), "uppercase text" );
+        File.WriteAllBytes ( Path.Combine ( root, "PHOTO.JPG" ), new byte [] { 0xFF, 0xD8, 0xFF, 0xD9 } );
+        File.WriteAllBytes ( Path.Combine ( root, "VIDEO.MP4" ), new byte [ 1024 ] );
+
+        using var host = TestHost.Start (
+            r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", root ) ),
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        var text = await client.GetAsync ( "static/README.TXT" );
+        Assert.AreEqual ( HttpStatusCode.OK, text.StatusCode );
+        Assert.AreEqual ( "text/plain", text.Content.Headers.ContentType?.MediaType );
+        Assert.AreEqual ( "utf-8", text.Content.Headers.ContentType?.CharSet );
+        Assert.AreEqual ( "inline", text.Content.Headers.ContentDisposition?.DispositionType );
+        Assert.AreEqual ( "uppercase text", await text.Content.ReadAsStringAsync () );
+
+        var image = await client.GetAsync ( "static/PHOTO.JPG" );
+        Assert.AreEqual ( HttpStatusCode.OK, image.StatusCode );
+        Assert.AreEqual ( "image/jpeg", image.Content.Headers.ContentType?.MediaType );
+        Assert.AreEqual ( "inline", image.Content.Headers.ContentDisposition?.DispositionType );
+
+        var video = await client.GetAsync ( "static/VIDEO.MP4" );
+        Assert.AreEqual ( HttpStatusCode.OK, video.StatusCode );
+        Assert.AreEqual ( "video/mp4", video.Content.Headers.ContentType?.MediaType );
+    }
+
+    [TestMethod]
+    public void MimeHelperResolvesExtensionsCaseInsensitively () {
+        Assert.AreEqual ( "text/plain", MimeHelper.GetMimeType ( ".TXT" ) );
+        Assert.AreEqual ( "text/plain", MimeHelper.GetMimeType ( "TXT" ) );
+        Assert.AreEqual ( "image/jpeg", MimeHelper.GetMimeType ( "dir/photo.JPG" ) );
+        Assert.AreEqual ( "video/mp4", MimeHelper.GetMimeType ( "dir/VIDEO.MP4" ) );
+        Assert.AreEqual ( "application/octet-stream", MimeHelper.GetMimeType ( ".UNKNOWN" ) );
     }
 
     [TestMethod]
@@ -294,63 +636,271 @@ public sealed class BugFindingRegressionTests {
     }
 
     [TestMethod]
-    [DataRow ( 204, false )]
-    [DataRow ( 204, true )]
-    [DataRow ( 304, false )]
-    [DataRow ( 304, true )]
-    public async Task Status204And304DoNotWriteBodyOnTheWire ( int status, bool cadente ) {
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task MultipleIPv6LiteralListeningHostsMatchTheirRouters ( bool cadente ) {
+        if (!Socket.OSSupportsIPv6)
+            Assert.Inconclusive ( "IPv6 is not supported on this machine." );
+        if (!cadente && !OperatingSystem.IsWindows ())
+            Assert.Inconclusive ( "The managed HttpListener rejects IPv6 literal prefixes outside Windows." );
+
+        ushort portA = ListeningPort.GetRandomPort ().Port;
+        ushort portB = ListeningPort.GetRandomPort ().Port;
+
+        var routerA = new Router ();
+        routerA.MapGet ( "/", ( HttpRequest req ) => new HttpResponse ( "a" ) );
+        var routerB = new Router ();
+        routerB.MapGet ( "/", ( HttpRequest req ) => new HttpResponse ( "b" ) );
+
+        var config = new HttpServerConfiguration () { AccessLogsStream = null, ErrorsLogsStream = null };
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "[::1]", portA ) ) { Router = routerA } );
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "[::1]", portB ) ) { Router = routerB } );
+        if (cadente)
+            config.Engine = new CadenteHttpServerEngine ();
+
+        using var server = new HttpServer ( config );
+        server.Start ();
+
+        StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://[::1]:{portA}/" ) ), "\r\n\r\na" );
+        StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://[::1]:{portB}/" ) ), "\r\n\r\nb" );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task ListeningHostPathPrefixRespectsSegmentBoundary ( bool cadente ) {
+        ushort port = ListeningPort.GetRandomPort ().Port;
+
+        var routerA = new Router ();
+        routerA.MapGet ( "/app/x", ( HttpRequest req ) => new HttpResponse ( "a" ) );
+        var routerB = new Router ();
+        routerB.MapGet ( "/application/x", ( HttpRequest req ) => new HttpResponse ( "b" ) );
+
+        var config = new HttpServerConfiguration () { AccessLogsStream = null, ErrorsLogsStream = null };
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "localhost", port, "/app" ) ) { Router = routerA } );
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "localhost", port, "/application" ) ) { Router = routerB } );
+        if (cadente)
+            config.Engine = new CadenteHttpServerEngine ();
+
+        using var server = new HttpServer ( config );
+        server.Start ();
+
+        StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://localhost:{port}/app/x" ) ), "\r\n\r\na" );
+        StringAssert.EndsWith ( await SendRawGetAsync ( new Uri ( $"http://localhost:{port}/application/x" ) ), "\r\n\r\nb" );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixPropertyOverridesRoutePrefixAttribute () {
+        var router = new Router ();
+        router.MapInstance ( new AttrAndPropertyPrefixModule () { Prefix = "/prop" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/prop/attr-prop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixHasPrefixOverridesRoutePrefixAttribute () {
+        var router = new Router ();
+        router.MapInstance ( new HasPrefixModule () );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/hasprop/attr-hasprop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixAttributeOnlyModuleUsesAttributePrefix () {
+        var router = new Router ();
+        router.MapInstance ( new AttributeOnlyPrefixModule () );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/attr/only-attr", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixPropertyOnlyModuleUsesPropertyPrefix () {
+        var router = new Router ();
+        router.MapInstance ( new PropertyOnlyPrefixModule () { Prefix = "/prop" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/prop/only-prop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixOverridesRoutePrefixAttributeWithRouterPrefix () {
+        var router = new Router () { Prefix = "/api" };
+        router.MapInstance ( new AttrAndPropertyPrefixModule () { Prefix = "/prop" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/api/prop/attr-prop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixDerivedOverridesBaseRoutePrefixAttribute () {
+        var router = new Router ();
+        router.MapInstance ( new DerivedPrefixModule () { Prefix = "/derived" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/derived/base-route", route.Path );
+    }
+
+    [TestMethod]
+    public void RegexRouteUnnamedGroupDoesNotLeakNumericParameter () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, @"^/files/([a-z]+)$", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/files/abc", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 0, match.Parameters.Count );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteMixedUnnamedAndNamedGroupsOnlyExposeNamed () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, @"^/pair/([a-z]+)/(?<name>[a-z]+)$", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/pair/foo/bar", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 1, match.Parameters.Count );
+        Assert.AreEqual ( "bar", match.Parameters [ "name" ] );
+        Assert.IsNull ( match.Parameters [ "1" ] );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteUnanchoredMatchDoesNotLeakGroupZero () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, "/admin", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/x/admin/y", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 0, match.Parameters.Count );
+        Assert.IsNull ( match.Parameters [ "0" ] );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteNamedGroupsAreExposedAsParameters () {
+        var router = new Router ();
+
+        var idRoute = new RegexRoute ( RouteMethod.Get, @"^/users/(?<id>\d+)$", req => new HttpResponse () );
+        RouteMatch idMatch = idRoute.Match ( "/users/42", router );
+
+        Assert.IsTrue ( idMatch.Success );
+        Assert.IsNotNull ( idMatch.Parameters );
+        Assert.AreEqual ( "42", idMatch.Parameters [ "id" ] );
+        AssertNoNumericParameterKeys ( idMatch.Parameters );
+
+        var namedRoute = new RegexRoute ( RouteMethod.Get, @"^/x/(?<a>[a-z]+)/y/(?<b>[a-z]+)$", req => new HttpResponse () );
+        RouteMatch namedMatch = namedRoute.Match ( "/x/foo/y/bar", router );
+
+        Assert.IsTrue ( namedMatch.Success );
+        Assert.IsNotNull ( namedMatch.Parameters );
+        Assert.AreEqual ( "foo", namedMatch.Parameters [ "a" ] );
+        Assert.AreEqual ( "bar", namedMatch.Parameters [ "b" ] );
+        AssertNoNumericParameterKeys ( namedMatch.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteUnnamedGroupAtCoincidentalIndexDoesNotLeak () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, @"^/([a-z]+)$", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/abc", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 0, match.Parameters.Count );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task RegexRouteUnnamedGroupsDoNotLeakOverHttp ( bool cadente ) {
         using var host = TestHost.Start (
             r => {
-                r.MapGet ( "/status", ( HttpRequest req ) => new HttpResponse () {
-                    Status = new HttpStatusInformation ( status ),
-                    Content = new StringContent ( "LEAKED-BODY", Encoding.UTF8, "text/plain" )
-                } );
-                r.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                r.Map ( new RegexRoute ( RouteMethod.Get, @"^/files/([a-z]+)$", req => new HttpResponse ( string.Join ( ",", req.RouteParameters.Keys ) ) ) );
+                r.Map ( new RegexRoute ( RouteMethod.Get, @"^/users/(?<id>\d+)$", req => new HttpResponse ( req.RouteParameters [ "id" ].GetString () ) ) );
             },
             config => {
+                config.ErrorsLogsStream = null;
+                config.AccessLogsStream = null;
                 if (cadente)
                     config.Engine = new CadenteHttpServerEngine ();
             } );
+        using var client = TestHost.CreateClient ( host );
 
-        var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+        string unnamedKeys = await client.GetStringAsync ( "files/abc" );
+        Assert.AreEqual ( "", unnamedKeys );
+        Assert.IsFalse ( unnamedKeys.Split ( ',', StringSplitOptions.RemoveEmptyEntries ).Any ( key => key.All ( char.IsDigit ) ), unnamedKeys );
+
+        Assert.AreEqual ( "42", await client.GetStringAsync ( "users/42" ) );
+    }
+
+    private static void AssertNoNumericParameterKeys ( NameValueCollection parameters ) {
+        foreach (string? key in parameters.AllKeys) {
+            Assert.IsFalse ( key is { Length: > 0 } && key.All ( char.IsDigit ), $"Unexpected numeric route parameter key '{key}'." );
+        }
+    }
+
+    private static async Task<string> SendRawGetAsync ( Uri uri ) {
         using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
         using var tcp = new TcpClient ();
-        await tcp.ConnectAsync ( baseUri.Host, baseUri.Port, cts.Token );
+        await tcp.ConnectAsync ( uri.DnsSafeHost, uri.Port, cts.Token );
         await using var stream = tcp.GetStream ();
 
-        // a client never reads a body after 204/304 (RFC 9110 §6.4.1 and §15.4.5): read the first
-        // response up to its header terminator, then send the second request on the same connection
         await stream.WriteAsync ( Encoding.ASCII.GetBytes (
-            $"GET /status HTTP/1.1\r\nHost: {baseUri.Authority}\r\n\r\n" ), cts.Token );
-
-        var first = new List<byte> ();
-        byte [] one = new byte [ 1 ];
-        while (true) {
-            int read = await stream.ReadAsync ( one, 0, 1, cts.Token );
-            Assert.IsTrue ( read > 0, "The connection closed before the first response headers completed." );
-            first.Add ( one [ 0 ] );
-
-            int tail = first.Count - 4;
-            if (tail >= 0 && first [ tail ] == 13 && first [ tail + 1 ] == 10 && first [ tail + 2 ] == 13 && first [ tail + 3 ] == 10)
-                break;
-        }
-
-        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
-            $"GET /ok HTTP/1.1\r\nHost: {baseUri.Authority}\r\nConnection: close\r\n\r\n" ), cts.Token );
+            $"GET {uri.PathAndQuery} HTTP/1.1\r\nHost: {uri.Authority}\r\nConnection: close\r\n\r\n" ), cts.Token );
 
         using var received = new MemoryStream ();
         await stream.CopyToAsync ( received, cts.Token );
+        string raw = Encoding.Latin1.GetString ( received.ToArray () );
 
-        string firstHeaders = Encoding.Latin1.GetString ( first.ToArray () );
-        StringAssert.StartsWith ( firstHeaders, $"HTTP/1.1 {status} " );
+        StringAssert.StartsWith ( raw, "HTTP/1.1 200" );
+        return raw;
+    }
 
-        string raw = firstHeaders + Encoding.Latin1.GetString ( received.ToArray () );
-        Assert.IsFalse ( raw.Contains ( "LEAKED-BODY", StringComparison.Ordinal ),
-            $"A {status} response must not carry a body on the wire. Raw: {raw}" );
+    [RoutePrefix ( "/attr" )]
+    private sealed class AttrAndPropertyPrefixModule : RouterModule {
+        [RouteGet ( "/attr-prop" )]
+        public HttpResponse AttrProp ( HttpRequest req ) => new HttpResponse ( "attr-prop" );
+    }
 
-        int secondStatusIndex = raw.IndexOf ( "HTTP/1.1 200", StringComparison.Ordinal );
-        Assert.AreEqual ( firstHeaders.Length, secondStatusIndex,
-            $"The second status line must follow the first response headers immediately, but stray body bytes were sent. Raw: {raw}" );
+    [RoutePrefix ( "/attr" )]
+    private sealed class HasPrefixModule : RouterModule {
+        public HasPrefixModule () {
+            HasPrefix ( "/hasprop" );
+        }
+
+        [RouteGet ( "/attr-hasprop" )]
+        public HttpResponse AttrHasProp ( HttpRequest req ) => new HttpResponse ( "attr-hasprop" );
+    }
+
+    [RoutePrefix ( "/attr" )]
+    private sealed class AttributeOnlyPrefixModule : RouterModule {
+        [RouteGet ( "/only-attr" )]
+        public HttpResponse OnlyAttr ( HttpRequest req ) => new HttpResponse ( "only-attr" );
+    }
+
+    private sealed class PropertyOnlyPrefixModule : RouterModule {
+        [RouteGet ( "/only-prop" )]
+        public HttpResponse OnlyProp ( HttpRequest req ) => new HttpResponse ( "only-prop" );
+    }
+
+    [RoutePrefix ( "/base" )]
+    private abstract class BasePrefixModule : RouterModule {
+        [RouteGet ( "/base-route" )]
+        public HttpResponse BaseRoute ( HttpRequest req ) => new HttpResponse ( "base-route" );
+    }
+
+    private sealed class DerivedPrefixModule : BasePrefixModule {
     }
 
     private sealed class ThrowingRequestHandler : RequestHandler {

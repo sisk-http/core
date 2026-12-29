@@ -98,6 +98,10 @@ namespace Sisk.Cadente.CoreEngine {
             this.server = server;
 
             foreach (ListeningHost prefix in prefixes) {
+                prefix.EnsureReady ();
+            }
+
+            foreach (ListeningHost prefix in prefixes) {
 
                 foreach (ListeningPort port in prefix.Ports) {
 
