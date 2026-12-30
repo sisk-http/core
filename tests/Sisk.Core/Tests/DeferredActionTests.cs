@@ -14,6 +14,7 @@ using System.Reflection;
 using System.Text;
 using Sisk.Core.Http;
 using Sisk.Core.Http.Engine;
+using Sisk.Core.Http.Handlers;
 using Sisk.Core.Routing;
 using tests.TestUtils;
 
@@ -371,6 +372,60 @@ public sealed class DeferredActionExceptionTests {
     }
 
     [TestMethod]
+    public void EnqueueDeferredAction_AlreadyFaultedTask_ReportsExceptionAndErrorLog_WhenThrowExceptionsIsFalse () {
+        HttpServer server = HttpServer.Emit ( 12119, out var config, out _, out var router );
+        config.ThrowExceptions = false;
+        config.AccessLogsStream = null;
+
+        using var errorWriter = new StringWriter ();
+        using var errorLog = new LogStream ( errorWriter );
+        config.ErrorsLogsStream = errorLog;
+
+        var capturingHandler = new CapturingDeferredExceptionHandler ();
+        server.RegisterHandler ( capturingHandler );
+
+        router.SetRoute ( RouteMethod.Get, "/tests/deferred/throw/from-exception-logged", ( HttpRequest req ) => {
+            req.Context.EnqueueDeferredAction ( () => Task.FromException ( new InvalidOperationException ( "boom" ) ) );
+            return new HttpResponse ( "ok" );
+        } );
+
+        var context = new FakeEngineContext ( new Uri ( "http://localhost:12119/tests/deferred/throw/from-exception-logged" ) );
+
+        InvokeProcessRequest ( server, context );
+
+        Assert.IsNotNull ( capturingHandler.CapturedException );
+        Assert.IsInstanceOfType<InvalidOperationException> ( capturingHandler.CapturedException );
+        Assert.AreEqual ( "boom", capturingHandler.CapturedException.Message );
+        Assert.AreEqual ( HttpServerExecutionStatus.ExceptionThrown, capturingHandler.CapturedResult?.Status );
+
+        errorLog.Flush ();
+        StringAssert.Contains ( errorWriter.ToString (), "boom" );
+    }
+
+    [TestMethod]
+    public void EnqueueDeferredAction_FromCanceledTask_DoesNotReportException_WhenThrowExceptionsIsFalse () {
+        HttpServer server = HttpServer.Emit ( 12120, out var config, out _, out var router );
+        config.ThrowExceptions = false;
+        config.AccessLogsStream = null;
+        config.ErrorsLogsStream = null;
+
+        var capturingHandler = new CapturingDeferredExceptionHandler ();
+        server.RegisterHandler ( capturingHandler );
+
+        router.SetRoute ( RouteMethod.Get, "/tests/deferred/throw/from-canceled-logged", ( HttpRequest req ) => {
+            req.Context.EnqueueDeferredAction ( () => Task.FromCanceled ( new CancellationToken ( canceled: true ) ) );
+            return new HttpResponse ( "ok" );
+        } );
+
+        var context = new FakeEngineContext ( new Uri ( "http://localhost:12120/tests/deferred/throw/from-canceled-logged" ) );
+
+        InvokeProcessRequest ( server, context );
+
+        Assert.IsNull ( capturingHandler.CapturedException );
+        Assert.AreEqual ( HttpServerExecutionStatus.Executed, capturingHandler.CapturedResult?.Status );
+    }
+
+    [TestMethod]
     public void EnqueueDeferredAction_EnqueuedBeforeRouterThrows_IsNotExecuted () {
         bool deferredCalled = false;
 
@@ -419,6 +474,20 @@ public sealed class DeferredActionExceptionTests {
         }
         catch (TargetInvocationException ex) when (ex.InnerException is not null) {
             throw ex.InnerException;
+        }
+    }
+
+    private sealed class CapturingDeferredExceptionHandler : HttpServerHandler {
+        public Exception? CapturedException { get; private set; }
+
+        public HttpServerExecutionResult? CapturedResult { get; private set; }
+
+        protected override void OnException ( Exception exception ) {
+            CapturedException = exception;
+        }
+
+        protected override void OnHttpRequestClose ( HttpServerExecutionResult result ) {
+            CapturedResult = result;
         }
     }
 
