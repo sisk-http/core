@@ -467,6 +467,14 @@ finishSending:
                 if (!task.IsCompleted) {
                     task.GetAwaiter ().GetResult ();
                 }
+                else if (task.IsFaulted) {
+                    // 2026-12-30: observe tasks that already completed faulted (e.g. an async
+                    // lambda that throws before its first await, or Task.FromException) so the
+                    // failure reaches the existing catch/log/handler.Exception path instead of
+                    // surfacing only as UnobservedTaskException. Completed canceled tasks are
+                    // intentionally not observed: they do not raise UnobservedTaskException.
+                    task.GetAwaiter ().GetResult ();
+                }
             }
 
             if (executionResult.Status == HttpServerExecutionStatus.NoResponse && response?.internalStatus != HttpResponse.HTTPRESPONSE_EMPTY)

@@ -301,6 +301,76 @@ public sealed class DeferredActionExceptionTests {
     }
 
     [TestMethod]
+    public void EnqueueDeferredAction_ThrowsFromAlreadyFaultedTask_WhenThrowExceptionsIsTrue () {
+        HttpServer server = HttpServer.Emit ( 12115, out var config, out _, out var router );
+        config.ThrowExceptions = true;
+        config.AccessLogsStream = null;
+        config.ErrorsLogsStream = null;
+
+        router.SetRoute ( RouteMethod.Get, "/tests/deferred/throw/from-exception", ( HttpRequest req ) => {
+            req.Context.EnqueueDeferredAction ( () => Task.FromException ( new InvalidOperationException ( "boom" ) ) );
+            return new HttpResponse ( "ok" );
+        } );
+
+        var context = new FakeEngineContext ( new Uri ( "http://localhost:12115/tests/deferred/throw/from-exception" ) );
+
+        Assert.ThrowsException<InvalidOperationException> ( () => InvokeProcessRequest ( server, context ) );
+    }
+
+    [TestMethod]
+    public void EnqueueDeferredAction_ThrowsFromAsyncFaultedBeforeFirstAwait_WhenThrowExceptionsIsTrue () {
+        HttpServer server = HttpServer.Emit ( 12116, out var config, out _, out var router );
+        config.ThrowExceptions = true;
+        config.AccessLogsStream = null;
+        config.ErrorsLogsStream = null;
+
+        router.SetRoute ( RouteMethod.Get, "/tests/deferred/throw/async-before-await", ( HttpRequest req ) => {
+            req.Context.EnqueueDeferredAction ( async () => {
+                throw new InvalidOperationException ( "boom" );
+            } );
+            return new HttpResponse ( "ok" );
+        } );
+
+        var context = new FakeEngineContext ( new Uri ( "http://localhost:12116/tests/deferred/throw/async-before-await" ) );
+
+        Assert.ThrowsException<InvalidOperationException> ( () => InvokeProcessRequest ( server, context ) );
+    }
+
+    [TestMethod]
+    public void EnqueueDeferredAction_ThrowsFromCancellationTokenActionReturningFaultedTask_WhenThrowExceptionsIsTrue () {
+        HttpServer server = HttpServer.Emit ( 12117, out var config, out _, out var router );
+        config.ThrowExceptions = true;
+        config.AccessLogsStream = null;
+        config.ErrorsLogsStream = null;
+
+        router.SetRoute ( RouteMethod.Get, "/tests/deferred/throw/token-from-exception", ( HttpRequest req ) => {
+            req.Context.EnqueueDeferredAction ( ( CancellationToken cancellation ) => Task.FromException ( new InvalidOperationException ( "boom" ) ), CancellationToken.None );
+            return new HttpResponse ( "ok" );
+        } );
+
+        var context = new FakeEngineContext ( new Uri ( "http://localhost:12117/tests/deferred/throw/token-from-exception" ) );
+
+        Assert.ThrowsException<InvalidOperationException> ( () => InvokeProcessRequest ( server, context ) );
+    }
+
+    [TestMethod]
+    public void EnqueueDeferredAction_FromCanceledTask_DoesNotThrow_WhenThrowExceptionsIsTrue () {
+        HttpServer server = HttpServer.Emit ( 12118, out var config, out _, out var router );
+        config.ThrowExceptions = true;
+        config.AccessLogsStream = null;
+        config.ErrorsLogsStream = null;
+
+        router.SetRoute ( RouteMethod.Get, "/tests/deferred/throw/from-canceled", ( HttpRequest req ) => {
+            req.Context.EnqueueDeferredAction ( () => Task.FromCanceled ( new CancellationToken ( canceled: true ) ) );
+            return new HttpResponse ( "ok" );
+        } );
+
+        var context = new FakeEngineContext ( new Uri ( "http://localhost:12118/tests/deferred/throw/from-canceled" ) );
+
+        InvokeProcessRequest ( server, context );
+    }
+
+    [TestMethod]
     public void EnqueueDeferredAction_EnqueuedBeforeRouterThrows_IsNotExecuted () {
         bool deferredCalled = false;
 
