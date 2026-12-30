@@ -514,9 +514,16 @@ finishSending:
             if (currentConfig.DisposeDisposableContextValues) {
                 // Snapshot every bag seen during this session (including replaced ones) so values added to a
                 // replaced bag after the swap are disposed too, without enumerating live dictionaries.
+                // Deduplicate by reference: a handler may carry the same disposable instance into the
+                // replacement bag, and non-idempotent Dispose implementations must run exactly once.
+                var disposedValues = new HashSet<object> ( ReferenceEqualityComparer.Instance );
+
                 foreach (var requestBag in srContext.GetAllRequestBags ()) {
-                    foreach (var value in requestBag.Values.ToArray ())
-                        (value as IDisposable)?.Dispose ();
+                    foreach (var value in requestBag.Values.ToArray ()) {
+                        if (value is IDisposable disposable && disposedValues.Add ( value )) {
+                            disposable.Dispose ();
+                        }
+                    }
                 }
             }
 

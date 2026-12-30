@@ -43,6 +43,32 @@ public sealed class RequestBagDisposeTests {
     }
 
     [TestMethod]
+    public async Task RequestBagReplacedWithSharedInstance_DisposesSharedValueExactlyOnce () {
+        var sharedValue = new TrackingDisposable ();
+        var newOnlyValue = new TrackingDisposable ();
+
+        var started = StartServer ( router => {
+            router.MapGet ( "/replace-shared", ( HttpRequest req ) => {
+                req.Context.RequestBag [ "shared" ] = sharedValue;
+                // Carry the same disposable instance into the replacement bag, as a handler that
+                // copies entries over to a new TypedValueDictionary would.
+                req.Context.RequestBag = new TypedValueDictionary {
+                    [ "shared" ] = sharedValue,
+                    [ "new" ] = newOnlyValue
+                };
+                return new HttpResponse ( "ok" );
+            } );
+        } );
+        using var host = started.Host;
+
+        await GetOkAsync ( started.Port, "/replace-shared" );
+        await WaitClosedAsync ( started.Handler );
+
+        Assert.AreEqual ( 1, sharedValue.DisposeCount, "Disposable shared between the replaced and current bags should be disposed exactly once." );
+        Assert.AreEqual ( 1, newOnlyValue.DisposeCount, "Disposable present only in the current bag should be disposed once." );
+    }
+
+    [TestMethod]
     public async Task RequestBagReplacedTwice_DisposesAllBags () {
         var firstValue = new TrackingDisposable ();
         var secondValue = new TrackingDisposable ();
