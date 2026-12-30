@@ -511,9 +511,14 @@ finishSending:
 
             servedContent?.Dispose ();
 
-            if (currentConfig.DisposeDisposableContextValues)
-                foreach (var value in srContext.RequestBag.Values)
-                    (value as IDisposable)?.Dispose ();
+            if (currentConfig.DisposeDisposableContextValues) {
+                // Snapshot every bag seen during this session (including replaced ones) so values added to a
+                // replaced bag after the swap are disposed too, without enumerating live dictionaries.
+                foreach (var requestBag in srContext.GetAllRequestBags ()) {
+                    foreach (var value in requestBag.Values.ToArray ())
+                        (value as IDisposable)?.Dispose ();
+                }
+            }
 
             if (closeStream) {
                 // Close() would throw an exception if the sent payload length is greater than
