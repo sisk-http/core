@@ -19,6 +19,8 @@ namespace Sisk.Core.Http {
     public sealed class HttpContext : IDisposable {
 
         bool _disposed;
+        TypedValueDictionary _requestBag = new ();
+        List<TypedValueDictionary>? _replacedRequestBags;
         internal readonly static AsyncLocal<HttpContext?> _context = new AsyncLocal<HttpContext?> ();
         internal readonly ConcurrentQueue<Func<Task>> _deferredActions = new ();
 
@@ -65,7 +67,55 @@ namespace Sisk.Core.Http {
         /// <summary>
         /// Gets or sets a managed collection for this HTTP context.
         /// </summary>
-        public TypedValueDictionary RequestBag { get; set; } = new TypedValueDictionary ();
+        /// <remarks>
+        /// When the bag is replaced, the previous bag is retained and its <see cref="IDisposable"/> values
+        /// are disposed when the HTTP session is closed, provided
+        /// <see cref="HttpServerConfiguration.DisposeDisposableContextValues"/> is enabled. Assigning the
+        /// same bag instance again does not dispose its values early. Assigning <see langword="null"/> throws
+        /// <see cref="ArgumentNullException"/>.
+        /// </remarks>
+        /// <exception cref="ArgumentNullException">Thrown when the assigned bag is <see langword="null"/>.</exception>
+        public TypedValueDictionary RequestBag {
+            get => _requestBag;
+            set {
+                ArgumentNullException.ThrowIfNull ( value );
+
+                if (ReferenceEquals ( _requestBag, value )) {
+                    return;
+                }
+
+                // Quick fix (2026-12-30): retain replaced bags so their IDisposable values are disposed at
+                // session close instead of leaking. The list stays null in the common no-replacement case.
+                // Review when the disposal contract is redesigned.
+                (_replacedRequestBags ??= new List<TypedValueDictionary> ()).Add ( _requestBag );
+                _requestBag = value;
+            }
+        }
+
+        /// <summary>
+        /// Gets every <see cref="RequestBag"/> instance that was active during this session, including replaced
+        /// bags and the current bag, without duplicates.
+        /// </summary>
+        internal TypedValueDictionary [] GetAllRequestBags () {
+            if (_replacedRequestBags is null || _replacedRequestBags.Count == 0) {
+                return [ _requestBag ];
+            }
+
+            // A bag that was replaced and later reinstalled would appear more than once; keep each
+            // distinct instance once so its values are disposed exactly once.
+            var allBags = new List<TypedValueDictionary> ( _replacedRequestBags.Count + 1 );
+            foreach (var replacedBag in _replacedRequestBags) {
+                if (!allBags.Contains ( replacedBag )) {
+                    allBags.Add ( replacedBag );
+                }
+            }
+
+            if (!allBags.Contains ( _requestBag )) {
+                allBags.Add ( _requestBag );
+            }
+
+            return allBags.ToArray ();
+        }
 
         /// <summary>
         /// Gets the atomic numeric operations available for values stored in <see cref="RequestBag"/>.

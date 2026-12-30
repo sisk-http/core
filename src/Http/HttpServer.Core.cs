@@ -553,19 +553,31 @@ finishSending:
             }
 
             if (currentConfig.DisposeDisposableContextValues) {
-                // Snapshot the values first: a Dispose may mutate the bag, and
-                // enumerating Dictionary.Values live would then throw and skip
-                // the remaining disposals (and the rest of this finally).
-                foreach (var value in srContext.RequestBag.Values.ToArray ()) {
-                    if (value is not IDisposable disposableValue) {
-                        continue;
-                    }
+                // Snapshot every bag seen during this session (including replaced ones) so values added to a
+                // replaced bag after the swap are disposed too, without enumerating live dictionaries.
+                // Deduplicate by reference: a handler may carry the same disposable instance into the
+                // replacement bag, and non-idempotent Dispose implementations must run exactly once.
+                // A throwing Dispose must not skip the remaining disposals (or the rest of this finally):
+                // isolate each one and only log the failure, like the other disposals above.
+                // (2026-12-30, SISK-DISPOSE-CONTEXT-001)
+                var disposedValues = new HashSet<object> ( ReferenceEqualityComparer.Instance );
 
-                    try {
-                        disposableValue.Dispose ();
-                    }
-                    catch (Exception ex) {
-                        errorLogStream?.WriteException ( ex, SR.Httpserver_ContextDisposeException );
+                foreach (var requestBag in srContext.GetAllRequestBags ()) {
+                    foreach (var value in requestBag.Values.ToArray ()) {
+                        if (value is not IDisposable disposableValue) {
+                            continue;
+                        }
+
+                        if (!disposedValues.Add ( value )) {
+                            continue;
+                        }
+
+                        try {
+                            disposableValue.Dispose ();
+                        }
+                        catch (Exception ex) {
+                            errorLogStream?.WriteException ( ex, SR.Httpserver_ContextDisposeException );
+                        }
                     }
                 }
             }
