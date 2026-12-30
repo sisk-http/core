@@ -84,9 +84,17 @@ public class HttpFileServerHandler {
         string normalizedPath = PathHelper.NormalizePath ( Path.GetFullPath ( path ) );
         string normalizedRootPath = PathHelper.NormalizePath ( Path.GetFullPath ( RootDirectoryPath ) );
 
-        return
-            normalizedPath.Length >= normalizedRootPath.Length &&
-            normalizedPath.StartsWith ( normalizedRootPath, StringComparison.InvariantCultureIgnoreCase );
+        if (string.Equals ( normalizedPath, normalizedRootPath, StringComparison.OrdinalIgnoreCase )) {
+            return true;
+        }
+
+        // 2026-12-26: Require a directory separator after the root so sibling directories sharing the
+        // same prefix (for example, "public" and "public-secret") are not treated as contained.
+        string normalizedRootPrefix = normalizedRootPath.EndsWith ( '/' )
+            ? normalizedRootPath
+            : normalizedRootPath + "/";
+
+        return normalizedPath.StartsWith ( normalizedRootPrefix, StringComparison.InvariantCultureIgnoreCase );
     }
 
     /// <summary>
@@ -107,6 +115,15 @@ public class HttpFileServerHandler {
         }
 
         string relativePath = Path.GetRelativePath ( rootFullPath, candidatePath );
+
+        // 2026-12-26: Defense in depth: reject paths that escape the root even if the containment
+        // check above is overridden or bypassed (for example, a sibling directory with the same prefix).
+        if (relativePath == ".." ||
+            relativePath.StartsWith ( ".." + Path.DirectorySeparatorChar, StringComparison.Ordinal ) ||
+            relativePath.StartsWith ( ".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal ) ||
+            Path.IsPathRooted ( relativePath )) {
+            return true;
+        }
 
         if (relativePath == ".") {
             return false;
@@ -144,8 +161,32 @@ public class HttpFileServerHandler {
     /// </summary>
     /// <param name="request">The HTTP request to inspect.</param>
     /// <returns><see langword="true"/> to allow the request; otherwise, <see langword="false"/>.</returns>
+    /// <remarks>
+    /// <see cref="HttpRequest.Path"/> may still contain percent-encoded characters for reserved
+    /// characters (for example <c>%2F</c>, <c>%20</c>, or UTF-8 sequences). For path-based checks,
+    /// override <see cref="IsRequestAllowed(HttpRequest, string)"/> instead, which receives the
+    /// decoded path that is passed to <see cref="ResolvePath(string)"/>.
+    /// </remarks>
     protected virtual bool IsRequestAllowed ( HttpRequest request ) {
         return true;
+    }
+
+    /// <summary>
+    /// Determines whether the incoming HTTP request is allowed to proceed, based on the decoded request path.
+    /// </summary>
+    /// <param name="request">The HTTP request to inspect.</param>
+    /// <param name="requestPath">
+    /// The decoded request path (<c>Uri.UnescapeDataString(request.Path)</c>) that will be passed to <see cref="ResolvePath(string)"/>.
+    /// </param>
+    /// <returns><see langword="true"/> to allow the request; otherwise, <see langword="false"/>.</returns>
+    /// <remarks>
+    /// Override this overload for path-based allow/deny checks: unlike <see cref="HttpRequest.Path"/>,
+    /// <paramref name="requestPath"/> has percent-encoded characters decoded, so checks against it
+    /// cannot be bypassed with encoded variants of the same path. The default implementation delegates
+    /// to <see cref="IsRequestAllowed(HttpRequest)"/> for backward compatibility with existing subclasses.
+    /// </remarks>
+    protected virtual bool IsRequestAllowed ( HttpRequest request, string requestPath ) {
+        return IsRequestAllowed ( request );
     }
 
     /// <summary>
@@ -219,7 +260,7 @@ public class HttpFileServerHandler {
                 <tr>
                     <td>&lt;dir&gt;</td>
                     <td>
-                        <a href="{PathHelper.CombinePaths ( request.Path, HttpUtility.UrlEncode ( dir.Name ) )}">
+                        <a href="{PathHelper.CombinePaths ( request.Path, Uri.EscapeDataString ( dir.Name ) )}">
                             {HttpUtility.HtmlEncode ( dir.Name )}
                         </a>
                     </td>
@@ -233,7 +274,7 @@ public class HttpFileServerHandler {
                 <tr>
                     <td>&lt;file&gt;</td>
                     <td>
-                        <a href="{PathHelper.CombinePaths ( request.Path, HttpUtility.UrlEncode ( file.Name ) )}">
+                        <a href="{PathHelper.CombinePaths ( request.Path, Uri.EscapeDataString ( file.Name ) )}">
                             {HttpUtility.HtmlEncode ( file.Name )}
                         </a>
                     </td>
@@ -300,11 +341,12 @@ public class HttpFileServerHandler {
     /// <returns>An <see cref="HttpResponse"/> containing the requested resource, a directory listing, or an error status.</returns>
     public virtual HttpResponse HandleRequest ( HttpRequest request ) {
 
-        if (!IsRequestAllowed ( request )) {
+        string requestPath = Uri.UnescapeDataString ( request.Path );
+
+        if (!IsRequestAllowed ( request, requestPath )) {
             return new HttpResponse ( System.Net.HttpStatusCode.Forbidden );
         }
 
-        string requestPath = Uri.UnescapeDataString ( request.Path );
         var resolvedEntry = ResolvePath ( requestPath );
 
         if (resolvedEntry is DirectoryInfo dirInfo) {

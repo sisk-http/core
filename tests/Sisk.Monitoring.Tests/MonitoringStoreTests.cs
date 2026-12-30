@@ -69,6 +69,36 @@ public sealed class MonitoringStoreTests {
     }
 
     [TestMethod]
+    public async Task FileStore_SaveRemovesOnlyStaleStoreTemporaryFiles () {
+        string directory = CreateTemporaryDirectory ();
+        try {
+            var store = new FileMonitoringStore ( Path.Combine ( directory, "state.json" ) );
+            string orphan = $"{store.FilePath}.{Guid.NewGuid ():N}.tmp";
+            string recent = $"{store.FilePath}.{Guid.NewGuid ():N}.tmp";
+            string unrelated = $"{store.FilePath}.backup.tmp";
+            File.WriteAllText ( orphan, "partial" );
+            File.WriteAllText ( recent, "pending" );
+            File.WriteAllText ( unrelated, "backup" );
+            DateTime stale = DateTime.UtcNow.AddHours ( -2 );
+            File.SetLastWriteTimeUtc ( orphan, stale );
+            File.SetLastWriteTimeUtc ( unrelated, stale );
+
+            DateTime now = DateTime.Now;
+            await store.SaveAsync ( new MonitoringSnapshot ( now, [], [], [] ) );
+
+            Assert.IsFalse ( File.Exists ( orphan ) );
+            Assert.IsTrue ( File.Exists ( recent ) );
+            Assert.IsTrue ( File.Exists ( unrelated ) );
+            MonitoringSnapshot? loaded = await store.LoadAsync ();
+            Assert.IsNotNull ( loaded );
+            Assert.AreEqual ( now, loaded.SavedAt );
+        }
+        finally {
+            Directory.Delete ( directory, recursive: true );
+        }
+    }
+
+    [TestMethod]
     public async Task FileStore_RemovesTemporaryFileWhenSaveFails () {
         string directory = CreateTemporaryDirectory ();
         try {

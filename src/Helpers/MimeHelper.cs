@@ -44,7 +44,7 @@ public static class MimeHelper {
             extension = fileExtension;
         }
 
-        return MimeTypeList.Map.FirstOrDefault ( m => m.Extension == extension ).MimeType ?? fallback ?? DefaultMimeType;
+        return MimeTypeList.Map.FirstOrDefault ( m => string.Equals ( m.Extension, extension, StringComparison.OrdinalIgnoreCase ) ).MimeType ?? fallback ?? DefaultMimeType;
     }
 
     /// <summary>

@@ -7,6 +7,7 @@
 // File name:   BasicAuthenticateRequestHandler.cs
 // Repository:  https://github.com/sisk-http/core
 
+using System.Text;
 using Sisk.Core.Http;
 using Sisk.Core.Routing;
 
@@ -129,7 +130,9 @@ public class BasicAuthenticateRequestHandler : IRequestHandler {
         };
     }
 
-    private BasicAuthenticationCredentials? ParseAuth ( string s ) {
+    private static readonly UTF8Encoding StrictUtf8 = new ( encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true );
+
+    private static BasicAuthenticationCredentials? ParseAuth ( string s ) {
 
         var schemeSeparator = s.IndexOf ( ' ' );
         if (schemeSeparator == -1)
@@ -139,10 +142,26 @@ public class BasicAuthenticateRequestHandler : IRequestHandler {
         if (scheme.Equals ( "Basic", StringComparison.OrdinalIgnoreCase ) == false)
             return null;
 
-        var credentialsParts = s [ (schemeSeparator + 1).. ].Split ( ':' );
-        if (credentialsParts.Length != 2)
+        string token = s [ (schemeSeparator + 1).. ].Trim ( ' ' );
+        if (token.Length == 0 || token.AsSpan ().ContainsAny ( " \t\r\n" ))
             return null;
 
-        return new BasicAuthenticationCredentials ( credentialsParts [ 0 ], credentialsParts [ 1 ] );
+        string credentials;
+        try {
+            credentials = StrictUtf8.GetString ( Convert.FromBase64String ( token ) );
+        }
+        catch (FormatException) {
+            return null;
+        }
+        catch (DecoderFallbackException) {
+            return null;
+        }
+
+        // 2026-12-28, RFC 7617 §2: controls are forbidden, but a password may contain colons.
+        int separator = credentials.IndexOf ( ':' );
+        if (separator < 0 || credentials.Any ( character => character < ' ' || character == '\u007f' ))
+            return null;
+
+        return new BasicAuthenticationCredentials ( credentials [ ..separator ], credentials [ (separator + 1).. ] );
     }
 }

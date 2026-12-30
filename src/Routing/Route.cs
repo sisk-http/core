@@ -26,7 +26,8 @@ namespace Sisk.Core.Routing {
         private string path;
 
         /// <summary>
-        /// Represents an route path which captures any URL path.
+        /// Matches the mapped prefix and its descendants, or any path without a prefix.
+        /// Static routes take precedence over this fallback.
         /// </summary>
         public const string AnyPath = "/<<ANY>>";
 
@@ -98,7 +99,9 @@ namespace Sisk.Core.Routing {
         /// in their registration order, and are not validated for route collisions. Routes which override
         /// <see cref="Match"/> with a different semantic than route templates should also override this property.
         /// </remarks>
-        public virtual bool IsStatic => true;
+        public virtual bool IsStatic => !IsWildcard;
+
+        internal bool IsWildcard => this is not (RegexRoute or PrefixRoute) && Path.EndsWith ( AnyPath, StringComparison.Ordinal );
 
         /// <summary>
         /// Gets or sets the function that is called after the route is matched with the request.
