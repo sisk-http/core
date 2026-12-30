@@ -98,7 +98,12 @@ namespace Sisk.Core.Http {
         internal IPAddress ReadRequestRemoteAddr () {
             if (contextServerConfiguration.ForwardingResolver is { } fr) {
                 try {
-                    return fr.OnResolveClientAddress ( this, listenerRequest.RemoteEndPoint );
+                    // 2026-12-29: A resolver may return null despite the non-nullable return
+                    // type. Fall back to the connecting address so RemoteAddress
+                    // is never null, which would otherwise re-invoke the resolver
+                    // on every access and leave %ri / raw output empty.
+                    return fr.OnResolveClientAddress ( this, listenerRequest.RemoteEndPoint )
+                        ?? listenerRequest.RemoteEndPoint.Address;
                 }
                 catch (Exception ex) {
                     throw new TargetInvocationException ( SR.Format ( SR.ForwardingResolverInvocationException, "remote address", fr.GetType ().Name ), ex );

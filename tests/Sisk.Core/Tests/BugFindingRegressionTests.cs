@@ -888,6 +888,123 @@ public sealed class BugFindingRegressionTests {
     [TestMethod]
     [DataRow ( false )]
     [DataRow ( true )]
+    public async Task NullForwardingResolverFallsBackToConnectingAddress ( bool cadente ) {
+        var resolver = new NullClientAddressResolver ();
+        using var logWriter = new StringWriter ();
+        using var accessLog = new LogStream ( logWriter );
+        using var host = TestHost.Start (
+            r => r.MapGet ( "/", ( HttpRequest req ) => {
+                string first = req.RemoteAddress?.ToString () ?? "<null>";
+                string second = req.RemoteAddress?.ToString () ?? "<null>";
+                string third = req.RemoteAddress?.ToString () ?? "<null>";
+                string rawLine = req.GetRawHttpRequest ( appendExtraInfo: true )
+                    .Split ( '\n' )
+                    .Select ( line => line.Trim () )
+                    .FirstOrDefault ( line => line.Contains ( ":remote-ip:" ) ) ?? "<missing>";
+                return new HttpResponse ( string.Join ( "\n", first, second, third, rawLine ) );
+            } ),
+            config => {
+                config.ForwardingResolver = resolver;
+                config.AccessLogsStream = accessLog;
+                config.ErrorsLogsStream = null;
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        string body = await client.GetStringAsync ( "" );
+        string [] lines = body.Split ( '\n' ).Select ( line => line.Trim () ).ToArray ();
+        Assert.AreEqual ( 4, lines.Length, body );
+
+        string? connectingAddress = resolver.LastConnectingAddress?.ToString ();
+        Assert.IsNotNull ( connectingAddress );
+        Assert.AreNotEqual ( "<null>", lines [ 0 ], body );
+        Assert.AreEqual ( connectingAddress, lines [ 0 ] );
+        Assert.AreEqual ( connectingAddress, lines [ 1 ] );
+        Assert.AreEqual ( connectingAddress, lines [ 2 ] );
+        Assert.IsTrue ( IPAddress.IsLoopback ( IPAddress.Parse ( lines [ 0 ] ) ), body );
+        StringAssert.Contains ( lines [ 3 ], $":remote-ip: {connectingAddress} " );
+        Assert.AreEqual ( 1, resolver.CallCount );
+
+        string accessLogText = await WaitForAccessLogTextAsync ( accessLog, logWriter, connectingAddress! );
+        StringAssert.Contains ( accessLogText, $"{connectingAddress} - [" );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FixedForwardingResolverAddressIsNotOverwrittenByFallback ( bool cadente ) {
+        var forwardedAddress = IPAddress.Parse ( "203.0.113.9" );
+        var resolver = new FixedClientAddressResolver ( forwardedAddress );
+        using var logWriter = new StringWriter ();
+        using var accessLog = new LogStream ( logWriter );
+        using var host = TestHost.Start (
+            r => r.MapGet ( "/", ( HttpRequest req ) => {
+                string first = req.RemoteAddress?.ToString () ?? "<null>";
+                string second = req.RemoteAddress?.ToString () ?? "<null>";
+                return new HttpResponse ( $"{first}\n{second}" );
+            } ),
+            config => {
+                config.ForwardingResolver = resolver;
+                config.AccessLogsStream = accessLog;
+                config.ErrorsLogsStream = null;
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        string body = await client.GetStringAsync ( "" );
+        string [] lines = body.Split ( '\n' ).Select ( line => line.Trim () ).ToArray ();
+        Assert.AreEqual ( "203.0.113.9", lines [ 0 ], body );
+        Assert.AreEqual ( "203.0.113.9", lines [ 1 ], body );
+        Assert.AreEqual ( 1, resolver.CallCount );
+
+        string accessLogText = await WaitForAccessLogTextAsync ( accessLog, logWriter, "203.0.113.9" );
+        StringAssert.Contains ( accessLogText, "203.0.113.9 - [" );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task NullThenFixedForwardingResolverKeepsFallbackAddress ( bool cadente ) {
+        var resolver = new NullThenFixedClientAddressResolver ();
+        using var host = TestHost.Start (
+            r => r.MapGet ( "/", ( HttpRequest req ) => {
+                string first = req.RemoteAddress?.ToString () ?? "<null>";
+                string second = req.RemoteAddress?.ToString () ?? "<null>";
+                return new HttpResponse ( $"{first}\n{second}" );
+            } ),
+            config => {
+                config.ForwardingResolver = resolver;
+                config.AccessLogsStream = null;
+                config.ErrorsLogsStream = null;
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        string body = await client.GetStringAsync ( "" );
+        string [] lines = body.Split ( '\n' ).Select ( line => line.Trim () ).ToArray ();
+        Assert.AreEqual ( resolver.FirstConnectingAddress?.ToString (), lines [ 0 ], body );
+        Assert.AreEqual ( lines [ 0 ], lines [ 1 ], body );
+        Assert.AreEqual ( 1, resolver.CallCount );
+    }
+
+    private static async Task<string> WaitForAccessLogTextAsync ( LogStream accessLog, StringWriter logWriter, string expectedText ) {
+        string text = string.Empty;
+        for (int attempt = 0; attempt < 50; attempt++) {
+            accessLog.Flush ();
+            text = logWriter.ToString ();
+            if (text.Contains ( expectedText ))
+                break;
+            await Task.Delay ( 100 );
+        }
+        return text;
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
     public async Task RequestHandlerExceptionHandledByCallbackKeepsServerException ( bool cadente ) {
         var closeHandler = new CapturingRequestCloseHandler ();
         using var host = TestHost.Start (
@@ -1466,6 +1583,50 @@ public sealed class BugFindingRegressionTests {
 
         protected override void OnHttpRequestClose ( HttpServerExecutionResult result ) {
             resultSource.TrySetResult ( result );
+        }
+    }
+
+    private sealed class NullClientAddressResolver : ForwardingResolver {
+        private int callCount;
+
+        public int CallCount => callCount;
+
+        public IPAddress? LastConnectingAddress { get; private set; }
+
+        public override IPAddress OnResolveClientAddress ( HttpRequest request, IPEndPoint connectingEndpoint ) {
+            Interlocked.Increment ( ref callCount );
+            LastConnectingAddress = connectingEndpoint.Address;
+            return null!;
+        }
+    }
+
+    private sealed class NullThenFixedClientAddressResolver : ForwardingResolver {
+        private int callCount;
+
+        public int CallCount => callCount;
+
+        public IPAddress? FirstConnectingAddress { get; private set; }
+
+        public override IPAddress OnResolveClientAddress ( HttpRequest request, IPEndPoint connectingEndpoint ) {
+            int call = Interlocked.Increment ( ref callCount );
+            FirstConnectingAddress ??= connectingEndpoint.Address;
+            return call == 1 ? null! : IPAddress.Parse ( "203.0.113.9" );
+        }
+    }
+
+    private sealed class FixedClientAddressResolver : ForwardingResolver {
+        private readonly IPAddress address;
+        private int callCount;
+
+        public FixedClientAddressResolver ( IPAddress address ) {
+            this.address = address;
+        }
+
+        public int CallCount => callCount;
+
+        public override IPAddress OnResolveClientAddress ( HttpRequest request, IPEndPoint connectingEndpoint ) {
+            Interlocked.Increment ( ref callCount );
+            return address;
         }
     }
 
