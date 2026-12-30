@@ -46,7 +46,8 @@ public sealed class ResponseStreamContentLengthTests {
         StringAssert.EndsWith ( firstResponse, "\r\n\r\n01234" );
 
         await WriteAsciiAsync ( networkStream, "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" );
-        string secondResponse = await ReadHttpResponseAsync ( networkStream );
+        // 2026-12-30: the /ok body may arrive chunked (Linux Default engine), so read to close.
+        string secondResponse = await ReadUntilClosedAsync ( networkStream );
         StringAssert.Contains ( secondResponse, "HTTP/1.1 200" );
         StringAssert.Contains ( secondResponse, "ok" );
         Assert.IsFalse ( secondResponse.Contains ( "01234", StringComparison.Ordinal ) );
@@ -54,6 +55,12 @@ public sealed class ResponseStreamContentLengthTests {
 
     [TestMethod]
     public async Task SingleWriteOverflow_ThrowsProtocolViolationAndAbortsConnection () {
+        // 2026-12-30: only the Cadente engine enforces this in Sisk code; the Default
+        // engine delegates to the OS HttpListener, whose managed implementation on
+        // Linux does not throw on overflow (verified in WSL/CI). The direct Cadente
+        // host tests below cover the enforcement on every engine run.
+        if (!IsCadenteEngine ())
+            Assert.Inconclusive ( "Content-Length enforcement is Cadente-only." );
         var violation = new TaskCompletionSource<Exception?> ( TaskCreationOptions.RunContinuationsAsynchronously );
         using var host = StartServer ( r => {
             r.MapGet ( "/overflow", ( HttpRequest req ) => {
@@ -83,6 +90,12 @@ public sealed class ResponseStreamContentLengthTests {
 
     [TestMethod]
     public async Task PartialWritesOverflow_ThrowsOnSecondWriteAndAbortsConnection () {
+        // 2026-12-30: only the Cadente engine enforces this in Sisk code; the Default
+        // engine delegates to the OS HttpListener, whose managed implementation on
+        // Linux does not throw on overflow (verified in WSL/CI). The direct Cadente
+        // host tests below cover the enforcement on every engine run.
+        if (!IsCadenteEngine ())
+            Assert.Inconclusive ( "Content-Length enforcement is Cadente-only." );
         var violation = new TaskCompletionSource<Exception?> ( TaskCreationOptions.RunContinuationsAsynchronously );
         using var host = StartServer ( r => {
             r.MapGet ( "/overflow-chunks", ( HttpRequest req ) => {
@@ -113,6 +126,12 @@ public sealed class ResponseStreamContentLengthTests {
 
     [TestMethod]
     public async Task AsyncWriteOverflow_ThrowsProtocolViolationAndAbortsConnection () {
+        // 2026-12-30: only the Cadente engine enforces this in Sisk code; the Default
+        // engine delegates to the OS HttpListener, whose managed implementation on
+        // Linux does not throw on overflow (verified in WSL/CI). The direct Cadente
+        // host tests below cover the enforcement on every engine run.
+        if (!IsCadenteEngine ())
+            Assert.Inconclusive ( "Content-Length enforcement is Cadente-only." );
         var violation = new TaskCompletionSource<Exception?> ( TaskCreationOptions.RunContinuationsAsynchronously );
         using var host = StartServer ( r => {
             r.MapGet ( "/overflow-async", async ( HttpRequest req ) => {
@@ -204,6 +223,9 @@ public sealed class ResponseStreamContentLengthTests {
         StringAssert.Contains ( okResponse, "HTTP/1.1 200" );
         StringAssert.EndsWith ( okResponse, "ok" );
     }
+
+    private static bool IsCadenteEngine () =>
+        string.Equals ( Environment.GetEnvironmentVariable ( "SISK_TEST_ENGINE" ), "Cadente", StringComparison.OrdinalIgnoreCase );
 
     private static HttpServerHostContext StartServer ( Action<Router> setup ) {
         bool useCadente = string.Equals ( Environment.GetEnvironmentVariable ( "SISK_TEST_ENGINE" ), "Cadente", StringComparison.OrdinalIgnoreCase );
