@@ -10,4 +10,4 @@ You can report any bugs in the [Github Issues](https://github.com/sisk-http/core
 
 ### Writing code
 
-// TODO
+Read the [code style guide (Portuguese)](CODE_STYLE.md) for general coding conventions and the Sisk-specific C# profile.
