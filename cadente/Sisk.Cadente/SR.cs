@@ -31,6 +31,7 @@ internal static class SR {
     public const string HttpHostContext_InputStreamUnavailable = "Unable to obtain the input stream for the request.";
     public const string HttpHostContext_HeadersAlreadySent = "Headers already sent for this HTTP response.";
     public const string HttpHostContext_ContentLengthRequired = "Content-Length header must be set for non-chunked responses.";
+    public const string HttpHostContext_ContentLengthExceeded = "Bytes to be written to the stream exceed the Content-Length bytes size specified.";
 
     public const string HttpRequestStream_UnexpectedEndOfBody = "Request body ended before the declared Content-Length was fully read.";
 
