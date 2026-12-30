@@ -39,19 +39,20 @@ public sealed class ResponseStreamContentLengthTests {
         using var client = new TcpClient ();
         await ConnectAsync ( client, host );
         NetworkStream networkStream = client.GetStream ();
+        Uri prefix = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
 
-        await WriteAsciiAsync ( networkStream, "GET /exact HTTP/1.1\r\nHost: localhost\r\n\r\n" );
+        // 2026-12-30: send the listening host (with port) as Host; a bare "localhost"
+        // does not match the registered prefix on the managed HttpListener (Linux
+        // Default), which then answers the keep-alive follow-up headers-only.
+        await WriteAsciiAsync ( networkStream, $"GET /exact HTTP/1.1\r\nHost: {prefix.Host}:{prefix.Port}\r\n\r\n" );
         string firstResponse = await ReadHttpResponseAsync ( networkStream );
         StringAssert.Contains ( firstResponse, "HTTP/1.1 200" );
         StringAssert.EndsWith ( firstResponse, "\r\n\r\n01234" );
 
-        await WriteAsciiAsync ( networkStream, "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" );
-        // 2026-12-30: on the Linux Default engine the managed HttpListener returns
-        // headers-only for this follow-up and drops the 2-byte body when the client
-        // closes after Connection: close (verified in WSL/CI); assert the status
-        // line and clean framing there, and the body where it is actually sent.
+        await WriteAsciiAsync ( networkStream, $"GET /ok HTTP/1.1\r\nHost: {prefix.Host}:{prefix.Port}\r\nConnection: close\r\n\r\n" );
         string secondResponse = await ReadUntilClosedBytewiseAsync ( networkStream );
         StringAssert.Contains ( secondResponse, "HTTP/1.1 200" );
+        StringAssert.Contains ( secondResponse, "ok" );
         Assert.IsFalse ( secondResponse.Contains ( "01234", StringComparison.Ordinal ) );
     }
 
