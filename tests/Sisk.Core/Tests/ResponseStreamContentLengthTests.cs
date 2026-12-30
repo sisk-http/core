@@ -215,23 +215,43 @@ public sealed class ResponseStreamContentLengthTests {
         return host;
     }
 
-    private static int GetPort ( HttpServerHostContext host ) {
-        return new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] ).Port;
+    // 2026-12-30: the Default engine prefix uses "localhost", which may resolve to IPv6-only
+    // listeners on Linux; connect through the prefix host like HttpClient does.
+    private static async Task ConnectAsync ( TcpClient client, string hostName, int port, CancellationToken cancellationToken = default ) {
+        SocketException? lastError = null;
+
+        foreach (IPAddress address in await Dns.GetHostAddressesAsync ( hostName, cancellationToken )) {
+            try {
+                await client.ConnectAsync ( address, port, cancellationToken );
+                return;
+            }
+            catch (SocketException ex) {
+                lastError = ex;
+            }
+        }
+
+        throw lastError ?? new SocketException ( (int) SocketError.HostNotFound );
     }
 
     private static async Task ConnectAsync ( TcpClient client, HttpServerHostContext host ) {
+        Uri prefix = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
         using var timeout = new CancellationTokenSource ( IoTimeout );
-        await client.ConnectAsync ( IPAddress.Loopback, GetPort ( host ), timeout.Token );
+        await ConnectAsync ( client, prefix.Host, prefix.Port, timeout.Token );
     }
 
     private static async Task<string> SendRawAndReadUntilClosedAsync ( HttpServerHostContext host, string path ) {
-        return await SendRawAndReadUntilClosedAsync ( GetPort ( host ), path );
+        Uri prefix = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+        return await SendRawAndReadUntilClosedAsync ( prefix.Host, prefix.Port, path );
     }
 
     private static async Task<string> SendRawAndReadUntilClosedAsync ( int port, string path ) {
+        return await SendRawAndReadUntilClosedAsync ( "127.0.0.1", port, path );
+    }
+
+    private static async Task<string> SendRawAndReadUntilClosedAsync ( string hostName, int port, string path ) {
         using var client = new TcpClient ();
         using var timeout = new CancellationTokenSource ( IoTimeout );
-        await client.ConnectAsync ( IPAddress.Loopback, port, timeout.Token );
+        await ConnectAsync ( client, hostName, port, timeout.Token );
         NetworkStream stream = client.GetStream ();
         await WriteAsciiAsync ( stream, $"GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n", timeout.Token );
         return await ReadUntilClosedAsync ( stream, timeout.Token );
