@@ -601,7 +601,18 @@ finishSending:
                     Monitor.Exit ( this );
                 }
 
-                (request as IDisposable)?.Dispose ();
+                // HttpRequest.Dispose disposes the streaming entity (SSE/WebSocket),
+                // whose unregistration raises public events that user handlers may
+                // throw from. Isolate it like the other disposals above: on the
+                // Default engine an escaping exception crashes the process, on
+                // Cadente it drops the connection after the response was sent.
+                // (2026-12-30, SISK-DISPOSE-CONTEXT-001 follow-up)
+                try {
+                    (request as IDisposable)?.Dispose ();
+                }
+                catch (Exception ex) {
+                    errorLogStream?.WriteException ( ex, SR.Httpserver_RequestDisposeException );
+                }
             }
         }
     }

@@ -52,6 +52,7 @@ static partial class SR {
     public const string Httpserver_RequestCloseHandlingException = "Raised within HttpRequestClose handling";
     public const string Httpserver_ContextDisposeException = "Raised while disposing a request context value";
     public const string Httpserver_ServedContentDisposeException = "Raised while disposing the served response content";
+    public const string Httpserver_RequestDisposeException = "Raised while disposing the HTTP request";
 
     public const string HttpServerHandler_UncaughtException = "A HTTP handler raised an uncaught exception. Check the internal exception for details.";
     public const string HttpServerHandler_BootstrapperFailed = "Server bootstrapper {0} failed to run. See inner exception for details.";
