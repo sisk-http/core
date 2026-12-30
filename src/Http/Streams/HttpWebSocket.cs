@@ -18,6 +18,7 @@ namespace Sisk.Core.Http.Streams {
     /// </summary>
     public sealed class HttpWebSocket : IDisposable {
         volatile bool isDisposed;
+        int disposeState;
         long length;
         readonly HttpStreamPingPolicy pingPolicy;
 
@@ -108,7 +109,8 @@ namespace Sisk.Core.Http.Streams {
                     }
                 }
                 request.baseServer._wsCollection.UnregisterWebSocket ( this );
-                Dispose ( disposeSocket: false );
+                // 2026-12-27: dispose the engine socket here; marking disposed without disposing ctx left it in CloseSent (SISK-WS-CLOSE-DISPOSE-001).
+                Dispose ( disposeSocket: true );
             }
             return new HttpResponse ( wasServerClosed ? HttpResponse.HTTPRESPONSE_SERVER_CLOSE : HttpResponse.HTTPRESPONSE_CLIENT_CLOSE ) {
                 CalculedLength = length
@@ -256,7 +258,8 @@ namespace Sisk.Core.Http.Streams {
         }
 
         private void Dispose ( bool disposeSocket ) {
-            if (isDisposed)
+            // 2026-12-27: claim disposal atomically so concurrent CloseAsync/Dispose calls cannot dispose ctx twice.
+            if (Interlocked.Exchange ( ref disposeState, 1 ) != 0)
                 return;
 
             isDisposed = true;

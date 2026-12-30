@@ -220,6 +220,7 @@ public partial class HttpServer {
         using HttpContext? srContext = new HttpContext ( this );
         bool closeStream = true;
 
+        HttpContext? previousContext = HttpContext._context.Value;
         HttpContext._context.Value = srContext;
 
         var currentConfig = ServerConfiguration;
@@ -264,6 +265,8 @@ public partial class HttpServer {
                     throw new TargetInvocationException ( SR.Format ( SR.ForwardingResolverInvocationException, "request hostname", fr.GetType ().Name ), ex );
                 }
             }
+
+            dnsSafeHost ??= string.Empty;
 
             // detect the listening host for this listener
             ListeningHost? matchedListeningHost = _onlyListeningHost
@@ -467,6 +470,14 @@ finishSending:
                 if (!task.IsCompleted) {
                     task.GetAwaiter ().GetResult ();
                 }
+                else if (task.IsFaulted) {
+                    // 2026-12-30: observe tasks that already completed faulted (e.g. an async
+                    // lambda that throws before its first await, or Task.FromException) so the
+                    // failure reaches the existing catch/log/handler.Exception path instead of
+                    // surfacing only as UnobservedTaskException. Completed canceled tasks are
+                    // intentionally not observed: they do not raise UnobservedTaskException.
+                    task.GetAwaiter ().GetResult ();
+                }
             }
 
             if (executionResult.Status == HttpServerExecutionStatus.NoResponse && response?.internalStatus != HttpResponse.HTTPRESPONSE_EMPTY)
@@ -509,19 +520,44 @@ finishSending:
             executionResult.ResponseSize = response?.CalculedLength ?? baseResponse.ContentLength64;
             executionResult.RequestSize = baseRequest.ContentLength64;
 
-            servedContent?.Dispose ();
+            // A throwing Dispose must never skip the rest of this finally (close,
+            // HttpRequestClose, logging, Monitor.Exit, request.Dispose): on the
+            // Default engine it would crash the process, on Cadente it would
+            // drop the connection and, with AsyncRequestProcessing=false, hang
+            // the server. Isolate each disposal and only log the failure.
+            // (2026-12-30, SISK-DISPOSE-CONTEXT-001)
+            try {
+                servedContent?.Dispose ();
+            }
+            catch (Exception ex) {
+                errorLogStream?.WriteException ( ex, SR.Httpserver_ServedContentDisposeException );
+            }
 
             if (currentConfig.DisposeDisposableContextValues) {
                 // Snapshot every bag seen during this session (including replaced ones) so values added to a
                 // replaced bag after the swap are disposed too, without enumerating live dictionaries.
                 // Deduplicate by reference: a handler may carry the same disposable instance into the
                 // replacement bag, and non-idempotent Dispose implementations must run exactly once.
+                // A throwing Dispose must not skip the remaining disposals (or the rest of this finally):
+                // isolate each one and only log the failure, like the other disposals above.
+                // (2026-12-30, SISK-DISPOSE-CONTEXT-001)
                 var disposedValues = new HashSet<object> ( ReferenceEqualityComparer.Instance );
 
                 foreach (var requestBag in srContext.GetAllRequestBags ()) {
                     foreach (var value in requestBag.Values.ToArray ()) {
-                        if (value is IDisposable disposable && disposedValues.Add ( value )) {
-                            disposable.Dispose ();
+                        if (value is not IDisposable disposableValue) {
+                            continue;
+                        }
+
+                        if (!disposedValues.Add ( value )) {
+                            continue;
+                        }
+
+                        try {
+                            disposableValue.Dispose ();
+                        }
+                        catch (Exception ex) {
+                            errorLogStream?.WriteException ( ex, SR.Httpserver_ContextDisposeException );
                         }
                     }
                 }
@@ -580,6 +616,9 @@ finishSending:
                 errorLogStream?.WriteException ( ex, SR.Httpserver_RequestCloseHandlingException );
             }
             finally {
+                // Restore before completing waiters so an inline continuation does not observe the finished request context.
+                HttpContext._context.Value = previousContext;
+
                 if (syncCompletionSources.TryPop ( out var pendingSyncCompletionSource )) {
                     pendingSyncCompletionSource.TrySetResult ( executionResult );
                 }
@@ -588,7 +627,18 @@ finishSending:
                     Monitor.Exit ( this );
                 }
 
-                (request as IDisposable)?.Dispose ();
+                // HttpRequest.Dispose disposes the streaming entity (SSE/WebSocket),
+                // whose unregistration raises public events that user handlers may
+                // throw from. Isolate it like the other disposals above: on the
+                // Default engine an escaping exception crashes the process, on
+                // Cadente it drops the connection after the response was sent.
+                // (2026-12-30, SISK-DISPOSE-CONTEXT-001 follow-up)
+                try {
+                    (request as IDisposable)?.Dispose ();
+                }
+                catch (Exception ex) {
+                    errorLogStream?.WriteException ( ex, SR.Httpserver_RequestDisposeException );
+                }
             }
         }
     }

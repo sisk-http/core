@@ -10,6 +10,7 @@
 using System.Collections.Specialized;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using Sisk.Cadente.CoreEngine;
 using Sisk.Core.Entity;
@@ -399,6 +400,166 @@ public sealed class BugFindingRegressionTests {
         }
     }
 
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerIsRequestAllowedBlocksPrivateSegmentWhenPathIsEncoded ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-allow-path-private-" ).FullName;
+
+        try {
+            Directory.CreateDirectory ( Path.Combine ( root, "private" ) );
+            File.WriteAllText ( Path.Combine ( root, "private", "secret.txt" ), "PRIVATE-SECRET" );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+
+            var handler = new PrivateSegmentBlockHandler ( root );
+
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", handler ) ),
+                config => {
+                    config.ErrorsLogsStream = null;
+                    config.AccessLogsStream = null;
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+
+            var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+
+            StringAssert.StartsWith ( await SendRawGetAsync ( baseUri, "/static/ok.txt" ), "HTTP/1.1 200" );
+
+            foreach (string target in new [] {
+                "/static/private/secret.txt",
+                "/static/private%2Fsecret.txt",
+                "/static/private%2fsecret.txt",
+                "/static/private%5Csecret.txt"
+            }) {
+                string response = await SendRawGetAsync ( baseUri, target );
+                StringAssert.StartsWith ( response, "HTTP/1.1 403" );
+                Assert.IsFalse ( response.Contains ( "PRIVATE-SECRET", StringComparison.Ordinal ), response );
+            }
+        }
+        finally {
+            Directory.Delete ( root, recursive: true );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerIsRequestAllowedBlocksEnvFileWhenPathIsEncoded ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-allow-path-env-" ).FullName;
+
+        try {
+            File.WriteAllText ( Path.Combine ( root, "secret.env" ), "ENV-SECRET" );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+
+            var handler = new EnvFileBlockHandler ( root );
+
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", handler ) ),
+                config => {
+                    config.ErrorsLogsStream = null;
+                    config.AccessLogsStream = null;
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+
+            var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+
+            StringAssert.StartsWith ( await SendRawGetAsync ( baseUri, "/static/ok.txt" ), "HTTP/1.1 200" );
+
+            foreach (string target in new [] {
+                "/static/secret.env",
+                "/static/secret.env%20"
+            }) {
+                string response = await SendRawGetAsync ( baseUri, target );
+                StringAssert.StartsWith ( response, "HTTP/1.1 403" );
+                Assert.IsFalse ( response.Contains ( "ENV-SECRET", StringComparison.Ordinal ), response );
+            }
+        }
+        finally {
+            Directory.Delete ( root, recursive: true );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerIsRequestAllowedBlocksSpaceAndPlusPathsWhenEncoded ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-allow-path-space-plus-" ).FullName;
+
+        try {
+            Directory.CreateDirectory ( Path.Combine ( root, "private files" ) );
+            Directory.CreateDirectory ( Path.Combine ( root, "plus+dir" ) );
+            File.WriteAllText ( Path.Combine ( root, "private files", "secret.txt" ), "SPACE-SECRET" );
+            File.WriteAllText ( Path.Combine ( root, "plus+dir", "secret.txt" ), "PLUS-SECRET" );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+
+            var handler = new SpaceAndPlusBlockHandler ( root );
+
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", handler ) ),
+                config => {
+                    config.ErrorsLogsStream = null;
+                    config.AccessLogsStream = null;
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+
+            var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+
+            StringAssert.StartsWith ( await SendRawGetAsync ( baseUri, "/static/ok.txt" ), "HTTP/1.1 200" );
+
+            foreach (string target in new [] {
+                "/static/private%20files/secret.txt",
+                "/static/plus+dir/secret.txt",
+                "/static/plus%2Bdir/secret.txt"
+            }) {
+                string response = await SendRawGetAsync ( baseUri, target );
+                StringAssert.StartsWith ( response, "HTTP/1.1 403" );
+                Assert.IsFalse ( response.Contains ( "SPACE-SECRET", StringComparison.Ordinal ), response );
+                Assert.IsFalse ( response.Contains ( "PLUS-SECRET", StringComparison.Ordinal ), response );
+            }
+        }
+        finally {
+            Directory.Delete ( root, recursive: true );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task FileServerLegacyIsRequestAllowedHookStillBlocksRequestPath ( bool cadente ) {
+        string root = Directory.CreateTempSubdirectory ( "sisk-file-allow-path-legacy-" ).FullName;
+
+        try {
+            Directory.CreateDirectory ( Path.Combine ( root, "private" ) );
+            File.WriteAllText ( Path.Combine ( root, "private", "secret.txt" ), "PRIVATE-SECRET" );
+            File.WriteAllText ( Path.Combine ( root, "ok.txt" ), "OK" );
+
+            var handler = new LegacyPrivateSegmentBlockHandler ( root );
+
+            using var host = TestHost.Start (
+                r => r.Map ( HttpFileServer.CreateServingRoute ( "/static", handler ) ),
+                config => {
+                    config.ErrorsLogsStream = null;
+                    config.AccessLogsStream = null;
+                    if (cadente)
+                        config.Engine = new CadenteHttpServerEngine ();
+                } );
+
+            var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+
+            StringAssert.StartsWith ( await SendRawGetAsync ( baseUri, "/static/ok.txt" ), "HTTP/1.1 200" );
+
+            string response = await SendRawGetAsync ( baseUri, "/static/private/secret.txt" );
+            StringAssert.StartsWith ( response, "HTTP/1.1 403" );
+            Assert.IsFalse ( response.Contains ( "PRIVATE-SECRET", StringComparison.Ordinal ), response );
+        }
+        finally {
+            Directory.Delete ( root, recursive: true );
+        }
+    }
+
     private static async Task<string> SendRawGetAsync ( Uri baseUri, string target ) {
         using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
         using var tcp = new TcpClient ();
@@ -443,6 +604,42 @@ public sealed class BugFindingRegressionTests {
 
             return null;
         }
+    }
+
+    private sealed class PrivateSegmentBlockHandler : HttpFileServerHandler {
+        public PrivateSegmentBlockHandler ( string root ) : base ( root ) { }
+
+        protected override bool IsRequestAllowed ( HttpRequest request, string requestPath ) {
+            string normalizedPath = requestPath.Replace ( '\\', '/' );
+            return !normalizedPath.Contains ( "/private/" );
+        }
+    }
+
+    private sealed class EnvFileBlockHandler : HttpFileServerHandler {
+        public EnvFileBlockHandler ( string root ) : base ( root ) { }
+
+        protected override bool IsRequestAllowed ( HttpRequest request, string requestPath ) {
+            // Windows trims trailing spaces and dots when opening a file (2026-12-26).
+            string normalizedPath = requestPath.TrimEnd ( ' ', '.' );
+            return !normalizedPath.EndsWith ( ".env", StringComparison.OrdinalIgnoreCase );
+        }
+    }
+
+    private sealed class SpaceAndPlusBlockHandler : HttpFileServerHandler {
+        public SpaceAndPlusBlockHandler ( string root ) : base ( root ) { }
+
+        protected override bool IsRequestAllowed ( HttpRequest request, string requestPath ) {
+            string normalizedPath = requestPath.Replace ( '\\', '/' );
+            return !normalizedPath.Contains ( "/private files/" )
+                   && !normalizedPath.Contains ( "/plus+dir/" );
+        }
+    }
+
+    private sealed class LegacyPrivateSegmentBlockHandler : HttpFileServerHandler {
+        public LegacyPrivateSegmentBlockHandler ( string root ) : base ( root ) { }
+
+        protected override bool IsRequestAllowed ( HttpRequest request ) =>
+            !request.Path.Contains ( "/private/" );
     }
 
     [TestMethod]
@@ -541,6 +738,134 @@ public sealed class BugFindingRegressionTests {
         Assert.AreEqual ( HttpStatusCode.InternalServerError, badResponse.StatusCode );
 
         Assert.AreEqual ( "ok", await client.GetStringAsync ( "" ) );
+    }
+
+    [TestMethod]
+    [DataRow ( false, "null" )]
+    [DataRow ( false, "empty" )]
+    [DataRow ( true, "null" )]
+    [DataRow ( true, "empty" )]
+    public async Task NullOrEmptyForwardingResolverHostSingleHostReturns200WithEmptyHost ( bool cadente, string mode ) {
+        var closeHandler = new CollectingRequestCloseHandler ();
+        using var host = TestHost.Start (
+            r => r.MapGet ( "/", ( HttpRequest req ) => new HttpResponse ( req.Host is null ? "host=<null>" : $"host=[{req.Host}]" ) ),
+            config => {
+                config.ForwardingResolver = new ConditionalForwardingResolver ();
+                config.ThrowExceptions = false;
+                config.AccessLogsStream = null;
+                config.ErrorsLogsStream = null;
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        host.HttpServer.RegisterHandler ( closeHandler );
+        using var client = TestHost.CreateClient ( host );
+        client.Timeout = TimeSpan.FromSeconds ( 10 );
+
+        using var badRequest = new HttpRequestMessage ( HttpMethod.Get, "" );
+        badRequest.Headers.Add ( "X-Host-Mode", mode );
+        using var badResponse = await client.SendAsync ( badRequest );
+        Assert.AreEqual ( HttpStatusCode.OK, badResponse.StatusCode );
+        Assert.AreEqual ( "host=[]", await badResponse.Content.ReadAsStringAsync () );
+
+        using var okResponse = await client.GetAsync ( "" );
+        Assert.AreEqual ( HttpStatusCode.OK, okResponse.StatusCode );
+        string okBody = await okResponse.Content.ReadAsStringAsync ();
+        Assert.IsTrue ( okBody.StartsWith ( "host=[", StringComparison.Ordinal ) && okBody.EndsWith ( "]", StringComparison.Ordinal ) && okBody.Length > "host=[]".Length, okBody );
+
+        var results = await WaitForResultsAsync ( closeHandler, 2 );
+        Assert.AreEqual ( 2, results.Count );
+        foreach (var result in results) {
+            Assert.IsNull ( result.ServerException );
+            Assert.AreEqual ( HttpServerExecutionStatus.Executed, result.Status );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false, "null" )]
+    [DataRow ( false, "empty" )]
+    [DataRow ( true, "null" )]
+    [DataRow ( true, "empty" )]
+    public async Task NullOrEmptyForwardingResolverHostMultipleHostsReturns400WithoutException ( bool cadente, string mode ) {
+        ushort portA = ListeningPort.GetRandomPort ().Port;
+        ushort portB = ListeningPort.GetRandomPort ().Port;
+        while (portB == portA)
+            portB = ListeningPort.GetRandomPort ().Port;
+
+        var routerA = new Router ();
+        routerA.MapGet ( "/", ( HttpRequest req ) => new HttpResponse ( "a" ) );
+        var routerB = new Router ();
+        routerB.MapGet ( "/", ( HttpRequest req ) => new HttpResponse ( "b" ) );
+
+        var config = new HttpServerConfiguration () {
+            AccessLogsStream = null,
+            ErrorsLogsStream = null,
+            ThrowExceptions = false,
+            ForwardingResolver = new ConditionalForwardingResolver ()
+        };
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "localhost", portA ) ) { Router = routerA } );
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "localhost", portB ) ) { Router = routerB } );
+        if (cadente)
+            config.Engine = new CadenteHttpServerEngine ();
+
+        using var server = new HttpServer ( config );
+        var closeHandler = new CollectingRequestCloseHandler ();
+        server.RegisterHandler ( closeHandler );
+        server.Start ();
+
+        using var client = new HttpClient ( new HttpClientHandler { AllowAutoRedirect = false } ) {
+            BaseAddress = new Uri ( $"http://localhost:{portA}/" ),
+            Timeout = TimeSpan.FromSeconds ( 10 )
+        };
+
+        using var badRequest = new HttpRequestMessage ( HttpMethod.Get, "" );
+        badRequest.Headers.Add ( "X-Host-Mode", mode );
+        using var badResponse = await client.SendAsync ( badRequest );
+        Assert.AreEqual ( HttpStatusCode.BadRequest, badResponse.StatusCode );
+
+        using var okResponse = await client.GetAsync ( "" );
+        Assert.AreEqual ( HttpStatusCode.OK, okResponse.StatusCode );
+        Assert.AreEqual ( "a", await okResponse.Content.ReadAsStringAsync () );
+
+        var results = await WaitForResultsAsync ( closeHandler, 2 );
+        Assert.AreEqual ( 2, results.Count );
+        Assert.IsNull ( results [ 0 ].ServerException );
+        Assert.AreEqual ( HttpServerExecutionStatus.DnsUnknownHost, results [ 0 ].Status );
+        Assert.IsNull ( results [ 1 ].ServerException );
+        Assert.AreEqual ( HttpServerExecutionStatus.Executed, results [ 1 ].Status );
+    }
+
+    [TestMethod]
+    public void EmptySubjectDoesNotMatchWildcardDnsPattern () {
+        Assert.IsTrue ( InvokeIsDnsMatch ( "*", "localhost" ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "*", "" ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "*", null ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "*", "   " ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "localhost", "" ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "localhost", null ) );
+        Assert.IsTrue ( InvokeIsDnsMatch ( "localhost", "localhost" ) );
+    }
+
+    private static bool InvokeIsDnsMatch ( string wildcardPattern, string? subject ) {
+        Type internalsType = typeof ( HttpServer ).Assembly.GetTypes ().Single ( t => t.Name == "HttpStringInternals" );
+        MethodInfo? method = internalsType.GetMethod ( "IsDnsMatch", BindingFlags.Public | BindingFlags.Static );
+        Assert.IsNotNull ( method );
+        object? result = method!.Invoke ( null, [ wildcardPattern, subject ] );
+        Assert.IsInstanceOfType<bool> ( result );
+        return (bool) result!;
+    }
+
+    private static async Task<IReadOnlyList<HttpServerExecutionResult>> WaitForResultsAsync ( CollectingRequestCloseHandler handler, int expectedCount ) {
+        long deadline = Environment.TickCount64 + 5000;
+        while (Environment.TickCount64 < deadline) {
+            var snapshot = handler.Snapshot ();
+            if (snapshot.Count >= expectedCount)
+                return snapshot;
+
+            await Task.Delay ( 25 );
+        }
+
+        Assert.Fail ( $"Expected {expectedCount} execution result(s), but received {handler.Snapshot ().Count}." );
+        return handler.Snapshot ();
     }
 
     [TestMethod]
@@ -916,6 +1241,32 @@ public sealed class BugFindingRegressionTests {
         protected override void OnHttpRequestClose ( HttpServerExecutionResult result ) {
             resultSource.TrySetResult ( result );
         }
+    }
+
+    private sealed class CollectingRequestCloseHandler : HttpServerHandler {
+        private readonly object syncRoot = new ();
+        private readonly List<HttpServerExecutionResult> results = [];
+
+        public IReadOnlyList<HttpServerExecutionResult> Snapshot () {
+            lock (syncRoot) {
+                return results.ToArray ();
+            }
+        }
+
+        protected override void OnHttpRequestClose ( HttpServerExecutionResult result ) {
+            lock (syncRoot) {
+                results.Add ( result );
+            }
+        }
+    }
+
+    private sealed class ConditionalForwardingResolver : ForwardingResolver {
+        public override string OnResolveRequestHost ( HttpRequest request, string requestedHost ) =>
+            request.Headers [ "X-Host-Mode" ] switch {
+                "null" => null!,
+                "empty" => string.Empty,
+                _ => requestedHost
+            };
     }
 
     private sealed class ThrowingForwardingResolver : ForwardingResolver {
