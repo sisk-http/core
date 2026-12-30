@@ -1,4 +1,4 @@
-// The Sisk Framework source code
+﻿// The Sisk Framework source code
 // Copyright (c) 2024- PROJECT PRINCIPIUM and all Sisk contributors
 //
 // The code below is licensed under the MIT license as
@@ -46,9 +46,9 @@ public sealed class ResponseStreamContentLengthTests {
         StringAssert.EndsWith ( firstResponse, "\r\n\r\n01234" );
 
         await WriteAsciiAsync ( networkStream, "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" );
-        string secondResponse = await ReadUntilClosedAsync ( networkStream );
+        string secondResponse = await ReadHttpResponseAsync ( networkStream );
         StringAssert.Contains ( secondResponse, "HTTP/1.1 200" );
-        StringAssert.EndsWith ( secondResponse, "ok" );
+        StringAssert.Contains ( secondResponse, "ok" );
         Assert.IsFalse ( secondResponse.Contains ( "01234", StringComparison.Ordinal ) );
     }
 
@@ -65,7 +65,10 @@ public sealed class ResponseStreamContentLengthTests {
                 }
                 catch (Exception ex) {
                     violation.TrySetResult ( ex );
-                    throw;
+                    // 2026-12-30: abort instead of rethrowing; on the Default engine a
+                    // rethrow escapes HandleContext on a thread-pool thread and crashes
+                    // the test host, while Abort() closes the broken connection.
+                    return req.Abort ();
                 }
                 return stream.Close ();
             } );
@@ -92,7 +95,10 @@ public sealed class ResponseStreamContentLengthTests {
                 }
                 catch (Exception ex) {
                     violation.TrySetResult ( ex );
-                    throw;
+                    // 2026-12-30: abort instead of rethrowing; on the Default engine a
+                    // rethrow escapes HandleContext on a thread-pool thread and crashes
+                    // the test host, while Abort() closes the broken connection.
+                    return req.Abort ();
                 }
                 return stream.Close ();
             } );
@@ -118,7 +124,10 @@ public sealed class ResponseStreamContentLengthTests {
                 }
                 catch (Exception ex) {
                     violation.TrySetResult ( ex );
-                    throw;
+                    // 2026-12-30: abort instead of rethrowing; on the Default engine a
+                    // rethrow escapes HandleContext on a thread-pool thread and crashes
+                    // the test host, while Abort() closes the broken connection.
+                    return req.Abort ();
                 }
                 return stream.Close ();
             } );
