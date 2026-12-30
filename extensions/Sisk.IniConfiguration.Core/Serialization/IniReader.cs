@@ -119,7 +119,19 @@ public sealed class IniReader : IDisposable {
 
             if (valueInitial [ 0 ] == Token.STRING_QUOTE_1) {
                 if (valueInitial.Length > 1 && valueInitial.EndsWith ( Token.STRING_QUOTE_1 )) {
-                    return (propertyName, valueInitial [ 1..^1 ]);
+                    // 2026-12-30: strip the surrounding quotes when they delimit the value:
+                    // either they are the only occurrences, or the interior contains the other
+                    // quote character. IniWriter wraps values containing a single quote in
+                    // double quotes (and values without one in single quotes), so an interior
+                    // containing the other quote marks a writer-added delimiter pair that must
+                    // round-trip. Otherwise the value is a literal containing quotes and is
+                    // preserved as-is.
+                    if (valueInitial.AsSpan ().Count ( Token.STRING_QUOTE_1 ) == 2
+                        || valueInitial [ 1..^1 ].Contains ( Token.STRING_QUOTE_2 )) {
+                        return (propertyName, valueInitial [ 1..^1 ]);
+                    }
+
+                    return (propertyName, valueInitial);
                 }
                 else {
                     string valueParsed = ParseValue ( valueInitial, Token.STRING_QUOTE_1 );
@@ -128,7 +140,13 @@ public sealed class IniReader : IDisposable {
             }
             else if (valueInitial [ 0 ] == Token.STRING_QUOTE_2) {
                 if (valueInitial.Length > 1 && valueInitial.EndsWith ( Token.STRING_QUOTE_2 )) {
-                    return (propertyName, valueInitial [ 1..^1 ]);
+                    // 2026-12-30: same rule as single quotes above.
+                    if (valueInitial.AsSpan ().Count ( Token.STRING_QUOTE_2 ) == 2
+                        || valueInitial [ 1..^1 ].Contains ( Token.STRING_QUOTE_1 )) {
+                        return (propertyName, valueInitial [ 1..^1 ]);
+                    }
+
+                    return (propertyName, valueInitial);
                 }
                 else {
                     string valueParsed = ParseValue ( valueInitial, Token.STRING_QUOTE_2 );
@@ -193,7 +211,12 @@ public sealed class IniReader : IDisposable {
         string? line;
         while ((line = reader.ReadLine ()) != null) {
 
-            if (line.IndexOf ( eof ) is { } endOfLine and >= 0) {
+            // 2026-12-30: the terminator is the first quote followed only by
+            // whitespace or a trailing comment; internal quotes and quotes in
+            // the trailing comment must not truncate or extend the value.
+            int endOfLine = FindMultilineTerminator ( line, eof );
+
+            if (endOfLine >= 0) {
                 sb.AppendLine ( line [ ..endOfLine ] );
                 break;
             }
@@ -211,6 +234,32 @@ public sealed class IniReader : IDisposable {
         }
 
         return result;
+    }
+
+    // 2026-12-30: finds the closing quote of a multiline value on its closing
+    // line. A quote terminates the value only when the remainder of the line
+    // is empty or a trailing comment (comment characters ';' and '#'); quotes
+    // inside the value or inside the trailing comment are not terminators.
+    // When no quote is followed by whitespace or a comment, falls back to the
+    // first quote, preserving the previous behavior for malformed lines.
+    static int FindMultilineTerminator ( string line, char eof ) {
+        int searchIndex = 0;
+
+        while (searchIndex < line.Length) {
+            int quoteIndex = line.IndexOf ( eof, searchIndex );
+            if (quoteIndex < 0) {
+                break;
+            }
+
+            string remainder = line [ (quoteIndex + 1).. ].TrimStart ();
+            if (remainder.Length == 0 || remainder [ 0 ] == Token.COMMENT_1 || remainder [ 0 ] == Token.COMMENT_2) {
+                return quoteIndex;
+            }
+
+            searchIndex = quoteIndex + 1;
+        }
+
+        return line.IndexOf ( eof );
     }
 
     string? ParseSectionName ( in ReadOnlySpan<char> line ) {

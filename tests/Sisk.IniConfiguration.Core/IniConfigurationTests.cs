@@ -172,6 +172,88 @@ public class IniDocumentTests {
         iniDocument.Global.Add ( "key", "value" );
         Assert.AreEqual ( "value", iniDocument.Global [ "key" ] [ 0 ] );
     }
+
+    [TestMethod]
+    public void TestFromString_PreservesQuotedValuesWithInternalQuotes () {
+        string iniContent = """
+            key1 = "a"b"
+            key2 = 'it's fine'
+            """;
+
+        var iniDocument = IniDocument.FromString ( iniContent );
+        Assert.AreEqual ( "\"a\"b\"", iniDocument.Global [ "key1" ] [ 0 ] );
+        Assert.AreEqual ( "'it's fine'", iniDocument.Global [ "key2" ] [ 0 ] );
+    }
+
+    [TestMethod]
+    public void TestFromString_UnquotesSimpleQuotedValues () {
+        string iniContent = """
+            key1 = "value"
+            key2 = 'value'
+            key3 = "value" ; comentario
+            key4 = value ; comentario
+            """;
+
+        var iniDocument = IniDocument.FromString ( iniContent );
+        Assert.AreEqual ( "value", iniDocument.Global [ "key1" ] [ 0 ] );
+        Assert.AreEqual ( "value", iniDocument.Global [ "key2" ] [ 0 ] );
+        Assert.AreEqual ( "value", iniDocument.Global [ "key3" ] [ 0 ] );
+        Assert.AreEqual ( "value", iniDocument.Global [ "key4" ] [ 0 ] );
+    }
+
+    [TestMethod]
+    public void TestFromString_PreservesMultiLineValueWithInternalQuoteOnClosingLine () {
+        string iniContent = """
+            key = 'line1
+            it's line2'
+            """;
+
+        var iniDocument = IniDocument.FromString ( iniContent );
+        Assert.AreEqual ( "line1\r\nit's line2", iniDocument.Global [ "key" ] [ 0 ] );
+    }
+
+    [TestMethod]
+    public void TestRoundTrip_PreservesValuesWithQuotes () {
+        string [] values = [ "it's fine", "say \"hi\"" ];
+
+        foreach (string value in values) {
+            var iniDocument = new IniDocument ();
+            iniDocument.Global.Add ( "key", value );
+
+            var reparsed = IniDocument.FromString ( iniDocument.ToString () );
+            Assert.AreEqual ( value, reparsed.Global [ "key" ] [ 0 ], $"Round-trip failed for value: {value}" );
+        }
+    }
+
+    [TestMethod]
+    public void TestRoundTrip_PreservesValueWithBothQuoteTypesAndCommentChar () {
+        // Regression: the writer wraps this value in double quotes even though
+        // it already contains double quotes; the reader must remove exactly
+        // the writer-added delimiters instead of keeping them as part of the value.
+        string value = "He said \"it's fine\";";
+
+        var iniDocument = new IniDocument ();
+        iniDocument.Global.Add ( "key", value );
+
+        Assert.AreEqual ( $"key = \"{value}\"", iniDocument.ToString ().Trim () );
+
+        var reparsed = IniDocument.FromString ( iniDocument.ToString () );
+        Assert.AreEqual ( value, reparsed.Global [ "key" ] [ 0 ] );
+    }
+
+    [TestMethod]
+    public void TestFromString_MultiLineValueExcludesTrailingCommentWithQuotes () {
+        // Regression: the closing line has a trailing comment ending in the
+        // same quote character; the comment (and its quotes) must not become
+        // part of the value.
+        string iniContent = """
+            key = 'line1
+            line2' ; comment with 'quotes'
+            """;
+
+        var iniDocument = IniDocument.FromString ( iniContent );
+        Assert.AreEqual ( "line1\r\nline2", iniDocument.Global [ "key" ] [ 0 ] );
+    }
 }
 
 [TestClass]
