@@ -122,7 +122,13 @@ namespace Sisk.Core.Internal {
             int splnA = pathPattern.Split ( pathPatternParts, ROUTE_SEPARATOR, StringSplitOptions.RemoveEmptyEntries );
             int splnB = requestPath.Split ( requestPathParts, ROUTE_SEPARATOR, StringSplitOptions.RemoveEmptyEntries );
 
-            if (splnA != splnB) {
+            // 2026-12-28: a prefixed AnyPath consumes zero or more trailing segments.
+            // Match the prefix normally so its parameters and boundaries are preserved.
+            bool wildcard = pathPattern.EndsWith ( Route.AnyPath, StringComparison.Ordinal );
+            if (wildcard)
+                splnA--;
+
+            if (wildcard ? splnB < splnA : splnA != splnB) {
                 return new RouteMatch ( false, pathParams );
             }
 

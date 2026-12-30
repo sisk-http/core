@@ -51,6 +51,34 @@ public sealed class McpProviderTests {
     }
 
     [TestMethod]
+    public async Task ModernRequest_EmptyBase64NameHeader_ReturnsHeaderMismatch () {
+        var provider = new McpProvider ();
+        provider.Tools.Add ( new McpTool (
+            "inspect",
+            "Inspects an item.",
+            JsonSchema.CreateObjectSchema (),
+            _ => Task.FromResult ( new McpToolResult ( new JsonObject () {
+                [ "type" ] = "text",
+                [ "text" ] = "ok"
+            } ) ) ) );
+        using var host = new TestHost ( provider );
+
+        // Regression SISK-MCP-NAME-HEADER-001: the empty encoded word =?base64?= made the decode slice throw ArgumentOutOfRangeException, escaping as HTTP 500. It must instead flow into the mismatch check.
+        using HttpResponseMessage malformedResponse = await host.SendModernAsync ( "tools/call", "\"name\":\"inspect\",\"arguments\":{}", name: "=?base64?=" );
+        using JsonDocument malformedDocument = await JsonDocument.ParseAsync ( await malformedResponse.Content.ReadAsStreamAsync () );
+
+        Assert.AreEqual ( HttpStatusCode.BadRequest, malformedResponse.StatusCode );
+        Assert.AreEqual ( -32020, malformedDocument.RootElement.GetProperty ( "error" ).GetProperty ( "code" ).GetInt32 () );
+
+        string encodedName = Convert.ToBase64String ( Encoding.UTF8.GetBytes ( "inspect" ) );
+        using HttpResponseMessage validResponse = await host.SendModernAsync ( "tools/call", "\"name\":\"inspect\",\"arguments\":{}", name: $"=?base64?{encodedName}?=" );
+        using JsonDocument validDocument = await JsonDocument.ParseAsync ( await validResponse.Content.ReadAsStreamAsync () );
+
+        Assert.AreEqual ( HttpStatusCode.OK, validResponse.StatusCode );
+        Assert.IsFalse ( validDocument.RootElement.GetProperty ( "result" ).GetProperty ( "isError" ).GetBoolean () );
+    }
+
+    [TestMethod]
     public async Task Origin_RejectsCrossOriginUnlessExplicitlyAllowed () {
         var provider = new McpProvider ();
         using var host = new TestHost ( provider );

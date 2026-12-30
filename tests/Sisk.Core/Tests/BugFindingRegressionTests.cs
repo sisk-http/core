@@ -7,6 +7,7 @@
 // File name:   BugFindingRegressionTests.cs
 // Repository:  https://github.com/sisk-http/core
 
+using System.Collections.Specialized;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -266,6 +267,57 @@ public sealed class BugFindingRegressionTests {
         StringAssert.StartsWith ( headHeaders, "HTTP/1.1 200" );
         StringAssert.Contains ( headHeaders.ToLowerInvariant (), "content-length: 300000" );
         Assert.AreEqual ( headEnd + 4, raw.Length );
+    }
+
+    [TestMethod]
+    [DataRow ( 204, false, false )]
+    [DataRow ( 204, true, false )]
+    [DataRow ( 204, true, true )]
+    [DataRow ( 304, false, false )]
+    [DataRow ( 304, true, false )]
+    [DataRow ( 304, true, true )]
+    public async Task Status204And304DoNotWriteBodyOnTheWire ( int status, bool cadente, bool chunked ) {
+        using var host = TestHost.Start (
+            router => {
+                router.MapGet ( "/status", ( HttpRequest req ) => new HttpResponse ( status, new StringContent ( "LEAKED-BODY" ) ) {
+                    SendChunked = chunked
+                } );
+                router.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            },
+            config => {
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+
+        var baseUri = new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] );
+        using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
+        using var tcp = new TcpClient ();
+        await tcp.ConnectAsync ( baseUri.Host, baseUri.Port, cts.Token );
+        await using var stream = tcp.GetStream ();
+        using var reader = new StreamReader ( stream, Encoding.Latin1 );
+
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET /status HTTP/1.1\r\nHost: {baseUri.Authority}\r\n\r\n" ), cts.Token );
+        StringAssert.StartsWith ( await reader.ReadLineAsync ( cts.Token ), $"HTTP/1.1 {status} " );
+
+        while (true) {
+            string? header = await reader.ReadLineAsync ( cts.Token );
+            Assert.IsNotNull ( header, "Connection closed before the end of the response headers." );
+            if (header.Length == 0)
+                break;
+
+            // 2026-12-28: HttpListener can add Content-Length: 0 when closing an empty response.
+            if (cadente) {
+                Assert.IsFalse ( header.StartsWith ( "Content-Length:", StringComparison.OrdinalIgnoreCase ), header );
+                Assert.IsFalse ( header.StartsWith ( "Transfer-Encoding:", StringComparison.OrdinalIgnoreCase ), header );
+            }
+        }
+
+        await stream.WriteAsync ( Encoding.ASCII.GetBytes (
+            $"GET /ok HTTP/1.1\r\nHost: {baseUri.Authority}\r\nConnection: close\r\n\r\n" ), cts.Token );
+        string nextResponse = await reader.ReadToEndAsync ( cts.Token );
+        Assert.IsTrue ( nextResponse.StartsWith ( "HTTP/1.1 200 ", StringComparison.Ordinal ), nextResponse );
+        StringAssert.EndsWith ( nextResponse, "\r\n\r\nok" );
     }
 
     [TestMethod]
@@ -711,6 +763,137 @@ public sealed class BugFindingRegressionTests {
     }
 
     [TestMethod]
+    public void RouterModulePrefixPropertyOverridesRoutePrefixAttribute () {
+        var router = new Router ();
+        router.MapInstance ( new AttrAndPropertyPrefixModule () { Prefix = "/prop" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/prop/attr-prop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixHasPrefixOverridesRoutePrefixAttribute () {
+        var router = new Router ();
+        router.MapInstance ( new HasPrefixModule () );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/hasprop/attr-hasprop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixAttributeOnlyModuleUsesAttributePrefix () {
+        var router = new Router ();
+        router.MapInstance ( new AttributeOnlyPrefixModule () );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/attr/only-attr", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixPropertyOnlyModuleUsesPropertyPrefix () {
+        var router = new Router ();
+        router.MapInstance ( new PropertyOnlyPrefixModule () { Prefix = "/prop" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/prop/only-prop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixOverridesRoutePrefixAttributeWithRouterPrefix () {
+        var router = new Router () { Prefix = "/api" };
+        router.MapInstance ( new AttrAndPropertyPrefixModule () { Prefix = "/prop" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/api/prop/attr-prop", route.Path );
+    }
+
+    [TestMethod]
+    public void RouterModulePrefixDerivedOverridesBaseRoutePrefixAttribute () {
+        var router = new Router ();
+        router.MapInstance ( new DerivedPrefixModule () { Prefix = "/derived" } );
+
+        Route route = router.GetDefinedRoutes ().Single ();
+        Assert.AreEqual ( "/derived/base-route", route.Path );
+    }
+
+    [TestMethod]
+    public void RegexRouteUnnamedGroupDoesNotLeakNumericParameter () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, @"^/files/([a-z]+)$", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/files/abc", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 0, match.Parameters.Count );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteMixedUnnamedAndNamedGroupsOnlyExposeNamed () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, @"^/pair/([a-z]+)/(?<name>[a-z]+)$", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/pair/foo/bar", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 1, match.Parameters.Count );
+        Assert.AreEqual ( "bar", match.Parameters [ "name" ] );
+        Assert.IsNull ( match.Parameters [ "1" ] );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteUnanchoredMatchDoesNotLeakGroupZero () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, "/admin", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/x/admin/y", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 0, match.Parameters.Count );
+        Assert.IsNull ( match.Parameters [ "0" ] );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteNamedGroupsAreExposedAsParameters () {
+        var router = new Router ();
+
+        var idRoute = new RegexRoute ( RouteMethod.Get, @"^/users/(?<id>\d+)$", req => new HttpResponse () );
+        RouteMatch idMatch = idRoute.Match ( "/users/42", router );
+
+        Assert.IsTrue ( idMatch.Success );
+        Assert.IsNotNull ( idMatch.Parameters );
+        Assert.AreEqual ( "42", idMatch.Parameters [ "id" ] );
+        AssertNoNumericParameterKeys ( idMatch.Parameters );
+
+        var namedRoute = new RegexRoute ( RouteMethod.Get, @"^/x/(?<a>[a-z]+)/y/(?<b>[a-z]+)$", req => new HttpResponse () );
+        RouteMatch namedMatch = namedRoute.Match ( "/x/foo/y/bar", router );
+
+        Assert.IsTrue ( namedMatch.Success );
+        Assert.IsNotNull ( namedMatch.Parameters );
+        Assert.AreEqual ( "foo", namedMatch.Parameters [ "a" ] );
+        Assert.AreEqual ( "bar", namedMatch.Parameters [ "b" ] );
+        AssertNoNumericParameterKeys ( namedMatch.Parameters );
+    }
+
+    [TestMethod]
+    public void RegexRouteUnnamedGroupAtCoincidentalIndexDoesNotLeak () {
+        var router = new Router ();
+        var route = new RegexRoute ( RouteMethod.Get, @"^/([a-z]+)$", req => new HttpResponse () );
+
+        RouteMatch match = route.Match ( "/abc", router );
+
+        Assert.IsTrue ( match.Success );
+        Assert.IsNotNull ( match.Parameters );
+        Assert.AreEqual ( 0, match.Parameters.Count );
+        AssertNoNumericParameterKeys ( match.Parameters );
+    }
+
+    [TestMethod]
     [DataRow ( false )]
     [DataRow ( true )]
     public async Task RouteMetadataDerivedWinsOverHttp ( bool cadente ) {
@@ -729,6 +912,30 @@ public sealed class BugFindingRegressionTests {
         var overridden = await client.GetAsync ( "override" );
         Assert.AreEqual ( HttpStatusCode.OK, overridden.StatusCode );
         Assert.AreEqual ( "role=derived-method", await overridden.Content.ReadAsStringAsync () );
+    }
+
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task RegexRouteUnnamedGroupsDoNotLeakOverHttp ( bool cadente ) {
+        using var host = TestHost.Start (
+            r => {
+                r.Map ( new RegexRoute ( RouteMethod.Get, @"^/files/([a-z]+)$", req => new HttpResponse ( string.Join ( ",", req.RouteParameters.Keys ) ) ) );
+                r.Map ( new RegexRoute ( RouteMethod.Get, @"^/users/(?<id>\d+)$", req => new HttpResponse ( req.RouteParameters [ "id" ].GetString () ) ) );
+            },
+            config => {
+                config.ErrorsLogsStream = null;
+                config.AccessLogsStream = null;
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        using var client = TestHost.CreateClient ( host );
+
+        string unnamedKeys = await client.GetStringAsync ( "files/abc" );
+        Assert.AreEqual ( "", unnamedKeys );
+        Assert.IsFalse ( unnamedKeys.Split ( ',', StringSplitOptions.RemoveEmptyEntries ).Any ( key => key.All ( char.IsDigit ) ), unnamedKeys );
+
+        Assert.AreEqual ( "42", await client.GetStringAsync ( "users/42" ) );
     }
 
     [TestMethod]
@@ -766,6 +973,12 @@ public sealed class BugFindingRegressionTests {
 
     private static Route GetDefinedRoute ( Router router, string path ) =>
         router.GetDefinedRoutes ().Single ( route => route.Path == path );
+
+    private static void AssertNoNumericParameterKeys ( NameValueCollection parameters ) {
+        foreach (string? key in parameters.AllKeys) {
+            Assert.IsFalse ( key is { Length: > 0 } && key.All ( char.IsDigit ), $"Unexpected numeric route parameter key '{key}'." );
+        }
+    }
 
     private static async Task<string> SendRawGetAsync ( Uri uri ) {
         using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
@@ -861,6 +1074,42 @@ public sealed class BugFindingRegressionTests {
     private sealed class RouteMetadataMethodChildNoLevelController : RouteMetadataMethodParentController {
         [RouteMetadata ( "child-only", "c" )]
         public override HttpResponse MethodThreeLevel ( HttpRequest req ) => new HttpResponse ( "child" );
+    }
+
+    [RoutePrefix ( "/attr" )]
+    private sealed class AttrAndPropertyPrefixModule : RouterModule {
+        [RouteGet ( "/attr-prop" )]
+        public HttpResponse AttrProp ( HttpRequest req ) => new HttpResponse ( "attr-prop" );
+    }
+
+    [RoutePrefix ( "/attr" )]
+    private sealed class HasPrefixModule : RouterModule {
+        public HasPrefixModule () {
+            HasPrefix ( "/hasprop" );
+        }
+
+        [RouteGet ( "/attr-hasprop" )]
+        public HttpResponse AttrHasProp ( HttpRequest req ) => new HttpResponse ( "attr-hasprop" );
+    }
+
+    [RoutePrefix ( "/attr" )]
+    private sealed class AttributeOnlyPrefixModule : RouterModule {
+        [RouteGet ( "/only-attr" )]
+        public HttpResponse OnlyAttr ( HttpRequest req ) => new HttpResponse ( "only-attr" );
+    }
+
+    private sealed class PropertyOnlyPrefixModule : RouterModule {
+        [RouteGet ( "/only-prop" )]
+        public HttpResponse OnlyProp ( HttpRequest req ) => new HttpResponse ( "only-prop" );
+    }
+
+    [RoutePrefix ( "/base" )]
+    private abstract class BasePrefixModule : RouterModule {
+        [RouteGet ( "/base-route" )]
+        public HttpResponse BaseRoute ( HttpRequest req ) => new HttpResponse ( "base-route" );
+    }
+
+    private sealed class DerivedPrefixModule : BasePrefixModule {
     }
 
     private sealed class ThrowingRequestHandler : RequestHandler {

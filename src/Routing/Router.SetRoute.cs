@@ -9,7 +9,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using System.Web;
 using Sisk.Core.Entity;
 using Sisk.Core.Http;
 using Sisk.Core.Http.FileSystem;
@@ -91,7 +90,7 @@ public partial class Router {
             throw new InvalidOperationException ( SR.Router_ReadOnlyException );
         }
 
-        if (route.IsStatic && Prefix is string prefix) {
+        if (Prefix is string prefix && (route.IsStatic || route.IsWildcard)) {
             route.Path = PathUtility.CombinePaths ( prefix, route.Path );
         }
 
@@ -460,7 +459,8 @@ public partial class Router {
     private void SetObjectInternal ( MethodInfo [] methods, Type callerType, object? instance ) {
         RouterModule? rmodule = instance as RouterModule;
 
-        // get caller prefix from RoutePrefix first, or router module
+        // RouterModule.Prefix (including empty) overrides RoutePrefixAttribute; the attribute
+        // is only used when the module prefix is null (or there is no router module).
         object [] callerTypeLevelHandlers = callerType.GetCustomAttributes ( true );
         List<IRequestHandler> callerAttrReqHandlers = new List<IRequestHandler> ( callerTypeLevelHandlers.Length );
         Dictionary<string, object?> callerMetadata = new Dictionary<string, object?> ( StringComparer.OrdinalIgnoreCase );
@@ -471,7 +471,9 @@ public partial class Router {
             object attr = callerTypeLevelHandlers [ i ];
 
             if (attr is RoutePrefixAttribute rprefix) {
-                prefix = rprefix.Prefix;
+                if (prefix is null) {
+                    prefix = rprefix.Prefix;
+                }
             }
             else if (attr is RequestHandlerAttribute rhattr) {
                 callerAttrReqHandlers.Add ( rhattr.Activate () );
@@ -651,7 +653,9 @@ public partial class Router {
     private HttpResponse RewriteHandler ( string rewriteInto, HttpRequest request ) {
         string newPath = rewriteInto;
         foreach (StringValue item in request.RouteParameters) {
-            newPath = newPath.Replace ( $"<{item.Name}>", HttpUtility.UrlEncode ( item.Value ), MatchRoutesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal );
+            // Rewrite targets are paths, so encode with path semantics: space becomes
+            // %20 (not '+') and a literal '+' becomes %2B.
+            newPath = newPath.Replace ( $"<{item.Name}>", Uri.EscapeDataString ( item.Value ?? string.Empty ), MatchRoutesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal );
         }
 
         return new HttpResponse () {
@@ -670,8 +674,10 @@ public partial class Router {
             Route r = _routesList [ i ];
             bool methodMatch =
                 method == RouteMethod.Any || r.Method == RouteMethod.Any ||
-                method == r.Method;
-            bool pathMatch = HttpStringInternals.IsRoutePatternMatch ( r.Path, path, MatchRoutesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal );
+                ( method & r.Method ) != 0;
+            bool pathMatch = r.IsWildcard
+                ? r.Match ( path, this ).Success
+                : HttpStringInternals.IsRoutePatternMatch ( r.Path, path, MatchRoutesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal );
 
             if (pathMatch & methodMatch) {
                 return r;
