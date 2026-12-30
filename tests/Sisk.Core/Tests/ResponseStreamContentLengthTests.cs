@@ -75,7 +75,7 @@ public sealed class ResponseStreamContentLengthTests {
         string rawResponse = await SendRawAndReadUntilClosedAsync ( host, "/overflow" );
         Exception? observed = await violation.Task.WaitAsync ( IoTimeout );
         AssertOverflowRejected ( rawResponse, observed );
-        AssertServerHealthy ( host );
+        await AssertServerHealthyAsync ( host );
     }
 
     [TestMethod]
@@ -102,7 +102,7 @@ public sealed class ResponseStreamContentLengthTests {
         string rawResponse = await SendRawAndReadUntilClosedAsync ( host, "/overflow-chunks" );
         Exception? observed = await violation.Task.WaitAsync ( IoTimeout );
         AssertOverflowRejected ( rawResponse, observed );
-        AssertServerHealthy ( host );
+        await AssertServerHealthyAsync ( host );
     }
 
     [TestMethod]
@@ -128,7 +128,7 @@ public sealed class ResponseStreamContentLengthTests {
         string rawResponse = await SendRawAndReadUntilClosedAsync ( host, "/overflow-async" );
         Exception? observed = await violation.Task.WaitAsync ( IoTimeout );
         AssertOverflowRejected ( rawResponse, observed );
-        AssertServerHealthy ( host );
+        await AssertServerHealthyAsync ( host );
     }
 
     [TestMethod]
