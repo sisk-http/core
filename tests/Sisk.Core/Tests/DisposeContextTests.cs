@@ -9,6 +9,7 @@
 
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.WebSockets;
 using System.Text;
 using Sisk.Cadente.CoreEngine;
 using Sisk.Core.Entity;
@@ -151,6 +152,118 @@ public sealed class DisposeContextTests {
         string errorText = string.Join ( "\n", errorWriter.Lines );
         StringAssert.Contains ( errorText, "content-dispose-boom" );
 
+        using var second = await client.GetAsync ( "/ok" );
+        Assert.AreEqual ( HttpStatusCode.OK, second.StatusCode );
+        Assert.AreEqual ( "ok", await second.Content.ReadAsStringAsync () );
+    }
+
+    // (2026-12-30, SISK-DISPOSE-CONTEXT-001 follow-up) HttpRequest.Dispose in the
+    // inner finally disposes the SSE streaming entity; its unregistration event
+    // is public user code and may throw. That must not escape HandleContext:
+    // on Default it crashes the process after the 200 was sent, on Cadente it
+    // drops the connection so the client never sees the response.
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task ThrowingSseUnregisterOnRequestDispose_DoesNotBreakRequest ( bool cadente ) {
+        var closeEvents = new ConcurrentQueue<string> ();
+        var handler = new CapturingCloseHandler ( closeEvents );
+        var errorWriter = new CapturingWriter ();
+        var errorLog = new LogStream ( errorWriter );
+
+        using var host = StartHost (
+            cadente,
+            asyncProcessing: true,
+            handler,
+            errorLog,
+            router => {
+                router.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                router.MapGet ( "/sse-throws", ( HttpRequest req ) => {
+                    _ = req.GetEventSource ( identifier: "sse-" + Guid.NewGuid ().ToString ( "N" ) );
+                    req.Context.HttpServer.EventSources.OnEventSourceUnregistration += ( _, _ ) =>
+                        throw new InvalidOperationException ( "sse-unregister-boom" );
+                    return new HttpResponse ( "ok" );
+                } );
+            } );
+
+        using var client = TestHost.CreateClient ( host );
+        client.Timeout = TimeSpan.FromSeconds ( 10 );
+
+        using var first = await client.GetAsync ( "/sse-throws" );
+        Assert.AreEqual ( HttpStatusCode.OK, first.StatusCode );
+        // No body assertion: with a streaming entity active, HandleContext
+        // intentionally skips the returned response content.
+
+        await WaitUntilAsync ( () => !closeEvents.IsEmpty );
+
+        Assert.IsTrue (
+            closeEvents.Any ( e => e.Contains ( "close" ) ),
+            $"HttpRequestClose must still run when the SSE unregister handler throws on request disposal. Events: {string.Join ( " | ", closeEvents )}" );
+
+        // The request disposal (and its log entry) happens after HttpRequestClose
+        // in the same finally, so wait for the log line instead of flushing early.
+        await WaitUntilAsync ( () => errorWriter.Lines.Any ( l => l.Contains ( "sse-unregister-boom" ) ) );
+        await errorLog.FlushAsync ();
+        string errorText = string.Join ( "\n", errorWriter.Lines );
+        StringAssert.Contains ( errorText, "sse-unregister-boom" );
+
+        using var second = await client.GetAsync ( "/ok" );
+        Assert.AreEqual ( HttpStatusCode.OK, second.StatusCode );
+        Assert.AreEqual ( "ok", await second.Content.ReadAsStringAsync () );
+    }
+
+    // (2026-12-30, SISK-DISPOSE-CONTEXT-001 follow-up) Same isolation for the
+    // WebSocket streaming entity: HttpWebSocket.Dispose unregisters the socket
+    // and raises the public OnWebSocketUnregister event, which may throw.
+    [TestMethod]
+    [DataRow ( false )]
+    [DataRow ( true )]
+    public async Task ThrowingWebSocketUnregisterOnRequestDispose_DoesNotBreakServer ( bool cadente ) {
+        var closeEvents = new ConcurrentQueue<string> ();
+        var handler = new CapturingCloseHandler ( closeEvents );
+        var errorWriter = new CapturingWriter ();
+        var errorLog = new LogStream ( errorWriter );
+
+        using var host = StartHost (
+            cadente,
+            asyncProcessing: true,
+            handler,
+            errorLog,
+            router => {
+                router.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+                router.MapGet ( "/ws-throws", async ( HttpRequest req ) => {
+                    _ = await req.GetWebSocketAsync ( identifier: "ws-" + Guid.NewGuid ().ToString ( "N" ) );
+                    req.Context.HttpServer.WebSockets.OnWebSocketUnregister += ( _, _ ) =>
+                        throw new InvalidOperationException ( "ws-unregister-boom" );
+                    return new HttpResponse ( "ok" );
+                } );
+            } );
+
+        var wsUri = new UriBuilder ( new Uri ( host.HttpServer.ListeningPrefixes [ 0 ] ) ) {
+            Scheme = "ws",
+            Path = "/ws-throws"
+        }.Uri;
+
+        using var cts = new CancellationTokenSource ( TimeSpan.FromSeconds ( 10 ) );
+        using var wsClient = new ClientWebSocket ();
+        await wsClient.ConnectAsync ( wsUri, cts.Token );
+        Assert.AreEqual ( WebSocketState.Open, wsClient.State );
+
+        await WaitUntilAsync ( () => !closeEvents.IsEmpty );
+
+        Assert.IsTrue (
+            closeEvents.Any ( e => e.Contains ( "close" ) ),
+            $"HttpRequestClose must still run when the WebSocket unregister handler throws on request disposal. Events: {string.Join ( " | ", closeEvents )}" );
+
+        // The request disposal (and its log entry) happens after HttpRequestClose
+        // in the same finally, so wait for the log line instead of flushing early.
+        await WaitUntilAsync ( () => errorWriter.Lines.Any ( l => l.Contains ( "ws-unregister-boom" ) ) );
+        await errorLog.FlushAsync ();
+        string errorText = string.Join ( "\n", errorWriter.Lines );
+        StringAssert.Contains ( errorText, "ws-unregister-boom" );
+
+        using var client = TestHost.CreateClient ( host );
+        client.Timeout = TimeSpan.FromSeconds ( 10 );
         using var second = await client.GetAsync ( "/ok" );
         Assert.AreEqual ( HttpStatusCode.OK, second.StatusCode );
         Assert.AreEqual ( "ok", await second.Content.ReadAsStringAsync () );
