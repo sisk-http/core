@@ -155,6 +155,9 @@ namespace Sisk.Core.Internal {
         }
 
         public static bool IsDnsMatch ( in string wildcardPattern, string subject ) {
+            if (string.IsNullOrWhiteSpace ( subject ))
+                return false;
+
             StringComparison comparer = StringComparison.OrdinalIgnoreCase;
 
             int portSeparatorPosition = subject.IndexOf ( ':', subject.LastIndexOf ( ']' ) + 1 );

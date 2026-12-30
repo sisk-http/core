@@ -10,6 +10,7 @@
 using System.Collections.Specialized;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using Sisk.Cadente.CoreEngine;
 using Sisk.Core.Entity;
@@ -544,6 +545,134 @@ public sealed class BugFindingRegressionTests {
     }
 
     [TestMethod]
+    [DataRow ( false, "null" )]
+    [DataRow ( false, "empty" )]
+    [DataRow ( true, "null" )]
+    [DataRow ( true, "empty" )]
+    public async Task NullOrEmptyForwardingResolverHostSingleHostReturns200WithEmptyHost ( bool cadente, string mode ) {
+        var closeHandler = new CollectingRequestCloseHandler ();
+        using var host = TestHost.Start (
+            r => r.MapGet ( "/", ( HttpRequest req ) => new HttpResponse ( req.Host is null ? "host=<null>" : $"host=[{req.Host}]" ) ),
+            config => {
+                config.ForwardingResolver = new ConditionalForwardingResolver ();
+                config.ThrowExceptions = false;
+                config.AccessLogsStream = null;
+                config.ErrorsLogsStream = null;
+                if (cadente)
+                    config.Engine = new CadenteHttpServerEngine ();
+            } );
+        host.HttpServer.RegisterHandler ( closeHandler );
+        using var client = TestHost.CreateClient ( host );
+        client.Timeout = TimeSpan.FromSeconds ( 10 );
+
+        using var badRequest = new HttpRequestMessage ( HttpMethod.Get, "" );
+        badRequest.Headers.Add ( "X-Host-Mode", mode );
+        using var badResponse = await client.SendAsync ( badRequest );
+        Assert.AreEqual ( HttpStatusCode.OK, badResponse.StatusCode );
+        Assert.AreEqual ( "host=[]", await badResponse.Content.ReadAsStringAsync () );
+
+        using var okResponse = await client.GetAsync ( "" );
+        Assert.AreEqual ( HttpStatusCode.OK, okResponse.StatusCode );
+        string okBody = await okResponse.Content.ReadAsStringAsync ();
+        Assert.IsTrue ( okBody.StartsWith ( "host=[", StringComparison.Ordinal ) && okBody.EndsWith ( "]", StringComparison.Ordinal ) && okBody.Length > "host=[]".Length, okBody );
+
+        var results = await WaitForResultsAsync ( closeHandler, 2 );
+        Assert.AreEqual ( 2, results.Count );
+        foreach (var result in results) {
+            Assert.IsNull ( result.ServerException );
+            Assert.AreEqual ( HttpServerExecutionStatus.Executed, result.Status );
+        }
+    }
+
+    [TestMethod]
+    [DataRow ( false, "null" )]
+    [DataRow ( false, "empty" )]
+    [DataRow ( true, "null" )]
+    [DataRow ( true, "empty" )]
+    public async Task NullOrEmptyForwardingResolverHostMultipleHostsReturns400WithoutException ( bool cadente, string mode ) {
+        ushort portA = ListeningPort.GetRandomPort ().Port;
+        ushort portB = ListeningPort.GetRandomPort ().Port;
+        while (portB == portA)
+            portB = ListeningPort.GetRandomPort ().Port;
+
+        var routerA = new Router ();
+        routerA.MapGet ( "/", ( HttpRequest req ) => new HttpResponse ( "a" ) );
+        var routerB = new Router ();
+        routerB.MapGet ( "/", ( HttpRequest req ) => new HttpResponse ( "b" ) );
+
+        var config = new HttpServerConfiguration () {
+            AccessLogsStream = null,
+            ErrorsLogsStream = null,
+            ThrowExceptions = false,
+            ForwardingResolver = new ConditionalForwardingResolver ()
+        };
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "localhost", portA ) ) { Router = routerA } );
+        config.ListeningHosts.Add ( new ListeningHost ( new ListeningPort ( false, "localhost", portB ) ) { Router = routerB } );
+        if (cadente)
+            config.Engine = new CadenteHttpServerEngine ();
+
+        using var server = new HttpServer ( config );
+        var closeHandler = new CollectingRequestCloseHandler ();
+        server.RegisterHandler ( closeHandler );
+        server.Start ();
+
+        using var client = new HttpClient ( new HttpClientHandler { AllowAutoRedirect = false } ) {
+            BaseAddress = new Uri ( $"http://localhost:{portA}/" ),
+            Timeout = TimeSpan.FromSeconds ( 10 )
+        };
+
+        using var badRequest = new HttpRequestMessage ( HttpMethod.Get, "" );
+        badRequest.Headers.Add ( "X-Host-Mode", mode );
+        using var badResponse = await client.SendAsync ( badRequest );
+        Assert.AreEqual ( HttpStatusCode.BadRequest, badResponse.StatusCode );
+
+        using var okResponse = await client.GetAsync ( "" );
+        Assert.AreEqual ( HttpStatusCode.OK, okResponse.StatusCode );
+        Assert.AreEqual ( "a", await okResponse.Content.ReadAsStringAsync () );
+
+        var results = await WaitForResultsAsync ( closeHandler, 2 );
+        Assert.AreEqual ( 2, results.Count );
+        Assert.IsNull ( results [ 0 ].ServerException );
+        Assert.AreEqual ( HttpServerExecutionStatus.DnsUnknownHost, results [ 0 ].Status );
+        Assert.IsNull ( results [ 1 ].ServerException );
+        Assert.AreEqual ( HttpServerExecutionStatus.Executed, results [ 1 ].Status );
+    }
+
+    [TestMethod]
+    public void EmptySubjectDoesNotMatchWildcardDnsPattern () {
+        Assert.IsTrue ( InvokeIsDnsMatch ( "*", "localhost" ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "*", "" ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "*", null ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "*", "   " ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "localhost", "" ) );
+        Assert.IsFalse ( InvokeIsDnsMatch ( "localhost", null ) );
+        Assert.IsTrue ( InvokeIsDnsMatch ( "localhost", "localhost" ) );
+    }
+
+    private static bool InvokeIsDnsMatch ( string wildcardPattern, string? subject ) {
+        Type internalsType = typeof ( HttpServer ).Assembly.GetTypes ().Single ( t => t.Name == "HttpStringInternals" );
+        MethodInfo? method = internalsType.GetMethod ( "IsDnsMatch", BindingFlags.Public | BindingFlags.Static );
+        Assert.IsNotNull ( method );
+        object? result = method!.Invoke ( null, [ wildcardPattern, subject ] );
+        Assert.IsInstanceOfType<bool> ( result );
+        return (bool) result!;
+    }
+
+    private static async Task<IReadOnlyList<HttpServerExecutionResult>> WaitForResultsAsync ( CollectingRequestCloseHandler handler, int expectedCount ) {
+        long deadline = Environment.TickCount64 + 5000;
+        while (Environment.TickCount64 < deadline) {
+            var snapshot = handler.Snapshot ();
+            if (snapshot.Count >= expectedCount)
+                return snapshot;
+
+            await Task.Delay ( 25 );
+        }
+
+        Assert.Fail ( $"Expected {expectedCount} execution result(s), but received {handler.Snapshot ().Count}." );
+        return handler.Snapshot ();
+    }
+
+    [TestMethod]
     [DataRow ( false )]
     [DataRow ( true )]
     public async Task RequestHandlerExceptionHandledByCallbackKeepsServerException ( bool cadente ) {
@@ -916,6 +1045,32 @@ public sealed class BugFindingRegressionTests {
         protected override void OnHttpRequestClose ( HttpServerExecutionResult result ) {
             resultSource.TrySetResult ( result );
         }
+    }
+
+    private sealed class CollectingRequestCloseHandler : HttpServerHandler {
+        private readonly object syncRoot = new ();
+        private readonly List<HttpServerExecutionResult> results = [];
+
+        public IReadOnlyList<HttpServerExecutionResult> Snapshot () {
+            lock (syncRoot) {
+                return results.ToArray ();
+            }
+        }
+
+        protected override void OnHttpRequestClose ( HttpServerExecutionResult result ) {
+            lock (syncRoot) {
+                results.Add ( result );
+            }
+        }
+    }
+
+    private sealed class ConditionalForwardingResolver : ForwardingResolver {
+        public override string OnResolveRequestHost ( HttpRequest request, string requestedHost ) =>
+            request.Headers [ "X-Host-Mode" ] switch {
+                "null" => null!,
+                "empty" => string.Empty,
+                _ => requestedHost
+            };
     }
 
     private sealed class ThrowingForwardingResolver : ForwardingResolver {
