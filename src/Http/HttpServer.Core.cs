@@ -183,15 +183,34 @@ public partial class HttpServer {
         }
     }
 
+    private sealed record ListenerState ( HttpServerEngine Engine, CancellationToken Token );
+
     private void UnboundAsyncListenerCallback ( IAsyncResult result ) {
-        if (!IsListening)
+        // 2026-12-23: A pending accept can complete after Restart has replaced listenerCancellation.
+        var listener = (ListenerState) result.AsyncState!;
+
+        HttpServerEngineContext context;
+        try {
+            // 2026-12-30: The cancellation check and the accept rearm must be atomic with
+            // Stop()'s cancellation. Otherwise this callback could be suspended after passing
+            // the check while Restart() completes, and would then register a new accept carrying
+            // the old cancelled state on the restarted listener; a request arriving on that
+            // accept would be dropped by the check below and the client would hang until timeout.
+            lock (listenerStateLock) {
+                if (listener.Token.IsCancellationRequested)
+                    return;
+
+                listener.Engine.BeginGetContext ( UnboundAsyncListenerCallback, listener );
+            }
+
+            context = listener.Engine.EndGetContext ( result );
+        }
+        catch (InvalidOperationException) when (listener.Token.IsCancellationRequested) {
             return;
-
-        HttpServerEngine? engine = result.AsyncState as HttpServerEngine;
-        Debug.Assert ( engine != null );
-
-        engine.BeginGetContext ( UnboundAsyncListenerCallback, engine );
-        HttpServerEngineContext context = engine.EndGetContext ( result );
+        }
+        catch (HttpListenerException) when (listener.Token.IsCancellationRequested) {
+            return;
+        }
 
         // BeginGetContext may complete synchronously and run the next callback inline on this thread,
         // before this context is handled. Handling inline would make this request wait for the next one.

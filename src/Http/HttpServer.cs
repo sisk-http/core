@@ -37,6 +37,7 @@ namespace Sisk.Core.Http {
         private bool _disposed;
         private ListeningHost? _onlyListeningHost;
         private CancellationTokenSource? listenerCancellation;
+        private readonly object listenerStateLock = new ();
         internal HttpEventSourceCollection _eventCollection = new HttpEventSourceCollection ();
         internal HttpWebSocketConnectionCollection _wsCollection = new HttpWebSocketConnectionCollection ();
         internal HttpServerHandlerRepository handler;
@@ -315,7 +316,8 @@ namespace Sisk.Core.Http {
             engine.StartServer ();
 
             if (engine.EventLoopMecanism == Engine.HttpServerEngineContextEventLoopMecanism.UnboundAsyncronousGetContext) {
-                engine.BeginGetContext ( UnboundAsyncListenerCallback, engine );
+                var state = new ListenerState ( engine, listenerCancellation.Token );
+                engine.BeginGetContext ( UnboundAsyncListenerCallback, state );
             }
             else if (engine.EventLoopMecanism == Engine.HttpServerEngineContextEventLoopMecanism.InlineAsyncronousGetContext) {
                 ThreadPool.QueueUserWorkItem ( BoundAsyncListenerEventLoop, engine );
@@ -335,8 +337,17 @@ namespace Sisk.Core.Http {
             }
 
             handler.Stopping ( this );
+
+            // 2026-12-30: Serialize cancellation with the accept callback's rearm (see
+            // UnboundAsyncListenerCallback). Cancelling under the lock guarantees that no new
+            // accept is registered with the cancelled state after Stop, and any accept already
+            // registered before the cancellation is completed by StopServer below. Review when
+            // the listener lifecycle moves to an async loop.
+            lock (listenerStateLock) {
+                listenerCancellation.Cancel ();
+            }
+
             ServerConfiguration.Engine.StopServer ();
-            listenerCancellation.Cancel ();
 
             UnbindRouters ();
             handler.Stopped ( this );
