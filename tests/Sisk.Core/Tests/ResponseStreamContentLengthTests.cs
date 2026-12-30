@@ -282,10 +282,12 @@ public sealed class ResponseStreamContentLengthTests {
         }
     }
 
+    // 2026-12-30: read byte-by-byte so a fast keep-alive server cannot append the next
+    // response to this buffer before the declared length is reached (Linux Default engine).
     private static async Task<string> ReadHttpResponseAsync ( NetworkStream stream ) {
         using var timeout = new CancellationTokenSource ( IoTimeout );
         using var response = new MemoryStream ();
-        byte [] buffer = new byte [ 1024 ];
+        byte [] buffer = new byte [ 1 ];
         string text;
 
         do {
