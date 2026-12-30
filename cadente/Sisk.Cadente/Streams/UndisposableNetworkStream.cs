@@ -7,6 +7,8 @@
 // File name:   UndisposableNetworkStream.cs
 // Repository:  https://github.com/sisk-http/core
 
+using System.Net;
+
 namespace Sisk.Cadente.Streams;
 
 sealed class UndisposableNetworkStream : Stream {
@@ -14,16 +16,23 @@ sealed class UndisposableNetworkStream : Stream {
     private Memory<byte> responseBuffer;
     private int pendingHeaderLength;
     private readonly Action? pendingHeadersWritten;
+    private readonly long contentLength;
+    private readonly Action? contentLengthExceeded;
+    private long bytesWritten;
+    private bool contentLengthViolated;
 
     public UndisposableNetworkStream ( Stream baseStream ) {
         this.baseStream = baseStream;
+        contentLength = -1;
     }
 
-    public UndisposableNetworkStream ( Stream baseStream, Memory<byte> responseBuffer, int pendingHeaderLength, Action pendingHeadersWritten ) {
+    public UndisposableNetworkStream ( Stream baseStream, Memory<byte> responseBuffer, int pendingHeaderLength, Action pendingHeadersWritten, long contentLength = -1, Action? contentLengthExceeded = null ) {
         this.baseStream = baseStream;
         this.responseBuffer = responseBuffer;
         this.pendingHeaderLength = pendingHeaderLength;
         this.pendingHeadersWritten = pendingHeadersWritten;
+        this.contentLength = contentLength;
+        this.contentLengthExceeded = contentLengthExceeded;
     }
 
     internal bool HasPendingHeaders => pendingHeaderLength > 0;
@@ -39,6 +48,9 @@ sealed class UndisposableNetworkStream : Stream {
     public override long Position { get => baseStream.Position; set => baseStream.Position = value; }
 
     public override void Flush () {
+        if (contentLengthViolated)
+            return;
+
         WritePendingHeaders ();
         baseStream.Flush ();
     }
@@ -64,6 +76,9 @@ sealed class UndisposableNetworkStream : Stream {
     }
 
     public override void Write ( ReadOnlySpan<byte> buffer ) {
+        EnsureWithinContentLength ( buffer.Length );
+        bytesWritten += buffer.Length;
+
         if (pendingHeaderLength > 0) {
             if (pendingHeaderLength + buffer.Length <= responseBuffer.Length) {
                 buffer.CopyTo ( responseBuffer.Span [ pendingHeaderLength.. ] );
@@ -86,6 +101,9 @@ sealed class UndisposableNetworkStream : Stream {
         if (cancellationToken.IsCancellationRequested)
             return ValueTask.FromCanceled ( cancellationToken );
 
+        EnsureWithinContentLength ( buffer.Length );
+        bytesWritten += buffer.Length;
+
         if (pendingHeaderLength > 0) {
             if (pendingHeaderLength + buffer.Length <= responseBuffer.Length) {
                 buffer.CopyTo ( responseBuffer [ pendingHeaderLength.. ] );
@@ -101,6 +119,9 @@ sealed class UndisposableNetworkStream : Stream {
     }
 
     public override Task FlushAsync ( CancellationToken cancellationToken ) {
+        if (contentLengthViolated)
+            return Task.CompletedTask;
+
         if (pendingHeaderLength > 0) {
             return FlushPendingHeadersAsync ( cancellationToken ).AsTask ();
         }
@@ -122,8 +143,20 @@ sealed class UndisposableNetworkStream : Stream {
         return ValueTask.CompletedTask;
     }
 
+    // 2026-12-30: reject writes past the declared Content-Length before any byte (including
+    // pending headers) reaches the wire; extra bytes would desync keep-alive framing (RFC 9112 §6.3).
+    private void EnsureWithinContentLength ( int length ) {
+        if (contentLength < 0 || length <= contentLength - bytesWritten)
+            return;
+
+        contentLengthViolated = true;
+        pendingHeaderLength = 0;
+        contentLengthExceeded?.Invoke ();
+        throw new ProtocolViolationException ( SR.HttpHostContext_ContentLengthExceeded );
+    }
+
     internal void WritePendingHeaders () {
-        if (pendingHeaderLength <= 0)
+        if (contentLengthViolated || pendingHeaderLength <= 0)
             return;
 
         baseStream.Write ( responseBuffer.Span [ ..pendingHeaderLength ] );
@@ -132,7 +165,7 @@ sealed class UndisposableNetworkStream : Stream {
     }
 
     internal async ValueTask WritePendingHeadersAsync ( CancellationToken cancellationToken ) {
-        if (pendingHeaderLength <= 0)
+        if (contentLengthViolated || pendingHeaderLength <= 0)
             return;
 
         await baseStream.WriteAsync ( responseBuffer [ ..pendingHeaderLength ], cancellationToken ).ConfigureAwait ( false );

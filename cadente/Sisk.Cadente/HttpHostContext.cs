@@ -9,6 +9,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Globalization;
+using System.Net;
 using System.Text;
 using System.Threading;
 using Sisk.Cadente.HttpSerializer;
@@ -308,7 +309,9 @@ public sealed class HttpHostContext {
                     _baseOutputStream,
                     _session._connection.responsePool.Memory,
                     headerSize,
-                    () => _session.PendingResponseStream = null );
+                    () => _session.PendingResponseStream = null,
+                    GetDeclaredContentLength (),
+                    _session.Abort );
                 _session.PendingResponseStream = outputStream;
                 headersSent = true;
                 return Task.FromResult<Stream> ( outputStream );
@@ -356,7 +359,9 @@ public sealed class HttpHostContext {
                 _baseOutputStream,
                 _session._connection.responsePool.Memory,
                 headerSize,
-                () => _session.PendingResponseStream = null );
+                () => _session.PendingResponseStream = null,
+                GetDeclaredContentLength (),
+                _session.Abort );
             _session.PendingResponseStream = outputStream;
             return outputStream;
         }
@@ -370,6 +375,8 @@ public sealed class HttpHostContext {
             if (StatusForbidsResponseBody ( StatusCode )) {
                 content = ReadOnlySpan<byte>.Empty;
             }
+
+            ThrowIfExceedsDeclaredContentLength ( content.Length );
             _session.WriteHttpResponse ( content );
             headersSent = true;
         }
@@ -387,6 +394,8 @@ public sealed class HttpHostContext {
             if (StatusForbidsResponseBody ( StatusCode )) {
                 content = ReadOnlyMemory<byte>.Empty;
             }
+
+            ThrowIfExceedsDeclaredContentLength ( content.Length );
             _session.ResponseHeadersAlreadySent = true;
             _session.PendingResponseStream = null;
             headersSent = true;
@@ -442,6 +451,28 @@ public sealed class HttpHostContext {
         [MethodImpl ( MethodImplOptions.AggressiveInlining )]
         private static bool StatusForbidsResponseBody ( int statusCode ) {
             return statusCode is 204 or 304;
+        }
+
+        // 2026-12-30: parse the declared Content-Length so response writes past it can be
+        // rejected; absent or invalid values disable the check instead of breaking the response.
+        private long GetDeclaredContentLength () {
+            string [] values = Headers.Get ( HttpHeaderName.ContentLength );
+
+            if (values.Length == 0)
+                return -1;
+
+            return long.TryParse ( values [ 0 ], NumberStyles.None, CultureInfo.InvariantCulture, out long contentLength ) && contentLength >= 0
+                ? contentLength
+                : -1;
+        }
+
+        private void ThrowIfExceedsDeclaredContentLength ( long length ) {
+            long declaredContentLength = GetDeclaredContentLength ();
+
+            if (declaredContentLength >= 0 && length > declaredContentLength) {
+                _session.Abort ();
+                throw new ProtocolViolationException ( SR.HttpHostContext_ContentLengthExceeded );
+            }
         }
 
         private Stream CreateOutputStream ( bool chunked ) {
