@@ -33,7 +33,7 @@ public sealed class ResponseStreamContentLengthTests {
                 stream.Write ( Encoding.ASCII.GetBytes ( "01234" ) );
                 return stream.Close ();
             } );
-            r.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            r.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( new ByteArrayContent ( Encoding.ASCII.GetBytes ( "ok" ) ) ) );
         } );
 
         using var client = new TcpClient ();
@@ -46,8 +46,7 @@ public sealed class ResponseStreamContentLengthTests {
         StringAssert.EndsWith ( firstResponse, "\r\n\r\n01234" );
 
         await WriteAsciiAsync ( networkStream, "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" );
-        // 2026-12-30: the /ok body may arrive chunked (Linux Default engine), so read to close.
-        string secondResponse = await ReadUntilClosedAsync ( networkStream );
+        string secondResponse = await ReadHttpResponseAsync ( networkStream );
         StringAssert.Contains ( secondResponse, "HTTP/1.1 200" );
         StringAssert.Contains ( secondResponse, "ok" );
         Assert.IsFalse ( secondResponse.Contains ( "01234", StringComparison.Ordinal ) );
@@ -79,7 +78,7 @@ public sealed class ResponseStreamContentLengthTests {
                 }
                 return stream.Close ();
             } );
-            r.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            r.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( new ByteArrayContent ( Encoding.ASCII.GetBytes ( "ok" ) ) ) );
         } );
 
         string rawResponse = await SendRawAndReadUntilClosedAsync ( host, "/overflow" );
@@ -115,7 +114,7 @@ public sealed class ResponseStreamContentLengthTests {
                 }
                 return stream.Close ();
             } );
-            r.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            r.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( new ByteArrayContent ( Encoding.ASCII.GetBytes ( "ok" ) ) ) );
         } );
 
         string rawResponse = await SendRawAndReadUntilClosedAsync ( host, "/overflow-chunks" );
@@ -150,7 +149,7 @@ public sealed class ResponseStreamContentLengthTests {
                 }
                 return stream.Close ();
             } );
-            r.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( "ok" ) );
+            r.MapGet ( "/ok", ( HttpRequest req ) => new HttpResponse ( new ByteArrayContent ( Encoding.ASCII.GetBytes ( "ok" ) ) ) );
         } );
 
         string rawResponse = await SendRawAndReadUntilClosedAsync ( host, "/overflow-async" );
