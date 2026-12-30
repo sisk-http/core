@@ -46,7 +46,9 @@ public sealed class ResponseStreamContentLengthTests {
         StringAssert.EndsWith ( firstResponse, "\r\n\r\n01234" );
 
         await WriteAsciiAsync ( networkStream, "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" );
-        string secondResponse = await ReadHttpResponseAsync ( networkStream );
+        // 2026-12-30: read byte-by-byte until close; the managed HttpListener may
+        // delay the body past the headers, and a framed read can stop after headers.
+        string secondResponse = await ReadUntilClosedBytewiseAsync ( networkStream );
         StringAssert.Contains ( secondResponse, "HTTP/1.1 200" );
         StringAssert.Contains ( secondResponse, "ok" );
         Assert.IsFalse ( secondResponse.Contains ( "01234", StringComparison.Ordinal ) );
@@ -329,6 +331,27 @@ public sealed class ResponseStreamContentLengthTests {
         while (!TryGetCompleteResponseLength ( text, out int expectedLength ) || response.Length < expectedLength);
 
         return text;
+    }
+
+    // 2026-12-30: byte-wise read-to-close for the keep-alive follow-up response;
+    // buffered reads raced the managed HttpListener body flush on Linux CI.
+    private static async Task<string> ReadUntilClosedBytewiseAsync ( NetworkStream stream ) {
+        using var timeout = new CancellationTokenSource ( IoTimeout );
+        using var response = new MemoryStream ();
+        byte [] buffer = new byte [ 1 ];
+
+        try {
+            while (true) {
+                int read = await stream.ReadAsync ( buffer, timeout.Token );
+                if (read == 0)
+                    return Encoding.ASCII.GetString ( response.ToArray () );
+
+                response.Write ( buffer, 0, read );
+            }
+        }
+        catch (IOException) {
+            return Encoding.ASCII.GetString ( response.ToArray () );
+        }
     }
 
     private static bool TryGetCompleteResponseLength ( string response, out int totalLength ) {
