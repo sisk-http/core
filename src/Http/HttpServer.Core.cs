@@ -509,11 +509,36 @@ finishSending:
             executionResult.ResponseSize = response?.CalculedLength ?? baseResponse.ContentLength64;
             executionResult.RequestSize = baseRequest.ContentLength64;
 
-            servedContent?.Dispose ();
+            // A throwing Dispose must never skip the rest of this finally (close,
+            // HttpRequestClose, logging, Monitor.Exit, request.Dispose): on the
+            // Default engine it would crash the process, on Cadente it would
+            // drop the connection and, with AsyncRequestProcessing=false, hang
+            // the server. Isolate each disposal and only log the failure.
+            // (2026-12-30, SISK-DISPOSE-CONTEXT-001)
+            try {
+                servedContent?.Dispose ();
+            }
+            catch (Exception ex) {
+                errorLogStream?.WriteException ( ex, SR.Httpserver_ServedContentDisposeException );
+            }
 
-            if (currentConfig.DisposeDisposableContextValues)
-                foreach (var value in srContext.RequestBag.Values)
-                    (value as IDisposable)?.Dispose ();
+            if (currentConfig.DisposeDisposableContextValues) {
+                // Snapshot the values first: a Dispose may mutate the bag, and
+                // enumerating Dictionary.Values live would then throw and skip
+                // the remaining disposals (and the rest of this finally).
+                foreach (var value in srContext.RequestBag.Values.ToArray ()) {
+                    if (value is not IDisposable disposableValue) {
+                        continue;
+                    }
+
+                    try {
+                        disposableValue.Dispose ();
+                    }
+                    catch (Exception ex) {
+                        errorLogStream?.WriteException ( ex, SR.Httpserver_ContextDisposeException );
+                    }
+                }
+            }
 
             if (closeStream) {
                 // Close() would throw an exception if the sent payload length is greater than

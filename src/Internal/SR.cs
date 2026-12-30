@@ -50,6 +50,8 @@ static partial class SR {
     public const string Httpserver_WaitNext_Race_Condition = "This HTTP server is already waiting for the next request in another call of this method.";
     public const string Httpserver_Warning_NoRoutes = "no routes has been defined in this router.";
     public const string Httpserver_RequestCloseHandlingException = "Raised within HttpRequestClose handling";
+    public const string Httpserver_ContextDisposeException = "Raised while disposing a request context value";
+    public const string Httpserver_ServedContentDisposeException = "Raised while disposing the served response content";
 
     public const string HttpServerHandler_UncaughtException = "A HTTP handler raised an uncaught exception. Check the internal exception for details.";
     public const string HttpServerHandler_BootstrapperFailed = "Server bootstrapper {0} failed to run. See inner exception for details.";
