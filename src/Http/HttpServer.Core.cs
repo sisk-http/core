@@ -634,6 +634,14 @@ finishSending:
                 // Close() would throw an exception if the sent payload length is greater than
                 // content length, so it will force close the connection on the Abort() method
                 try {
+                    // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): cover the paths that skip
+                    // Step 4 (early 413/400/503 returns and the catch that answers 500 after
+                    // a handler exception): an unread Expect body must close the connection
+                    // instead of being consumed as the next request on a reused connection.
+                    if (ShouldCloseForUnreadExpectBody ( request )) {
+                        baseResponse.KeepAlive = false;
+                    }
+
                     baseResponse.Close ();
                 }
                 catch (Exception) {
