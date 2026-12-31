@@ -128,9 +128,10 @@ public sealed class CadenteHeaderValueTests {
     }
 
     private static async Task<string> SendRawAsync ( bool cadente, Func<int, (string Request, Dictionary<string, string> Expected)> buildRequest ) {
+        int port = GetFreePort ();
+
         // Both engines go through HttpServer so the production HttpRequest (Headers/Cookies) is exercised.
-        using var server = CreateServer ( cadente );
-        int port = new Uri ( server.HttpServer.ListeningPrefixes [ 0 ] ).Port;
+        using var server = CreateServer ( port, cadente );
         await WaitForListeningAsync ( port );
         (string request, Dictionary<string, string> expected) = buildRequest ( port );
         string response = await SendAndReadAsync ( port, request );
@@ -156,11 +157,13 @@ public sealed class CadenteHeaderValueTests {
         throw new TimeoutException ( $"Server did not start listening on port {port} within 5 seconds." );
     }
 
-    private static HttpServerHostContext CreateServer ( bool cadente ) {
+    private static HttpServerHostContext CreateServer ( int port, bool cadente ) {
         var router = new Sisk.Core.Routing.Router ();
         router.MapGet ( "/echo", ( HttpRequest request ) => new HttpResponse ( EchoBody ( request ) ) );
 
-        var builder = HttpServer.CreateBuilder ( ListeningPort.GetRandomPort ().Port )
+        // 2026-12-31: bind explicitly to 127.0.0.1; the default localhost prefix can resolve to ::1 on Linux while the raw client connects to IPv4 loopback.
+        var builder = HttpServer.CreateBuilder ()
+            .UseListeningPort ( $"http://127.0.0.1:{port}/" )
             .UseConfiguration ( config => {
                 config.ThrowExceptions = true;
                 config.ErrorsLogsStream = LogStream.Empty;
