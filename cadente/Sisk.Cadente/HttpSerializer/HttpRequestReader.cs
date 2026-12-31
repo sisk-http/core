@@ -399,6 +399,8 @@ ParseFailed:
                 if (colonIndex > 0) {
                     ReadOnlySpan<byte> rawValue = headerLine.Slice ( colonIndex + 1 );
                     ReadOnlySpan<byte> valueSpan = rawValue.Trim ( TrimChars );
+                    // 2026-12-31: offset must skip only leading OWS; trailing trim must not shift the value start.
+                    int leadingTrim = rawValue.Length - rawValue.TrimStart ( TrimChars ).Length;
 
                     if (headerCount >= headers.Length) {
                         HttpHeader [] newHeaders = ArrayPool<HttpHeader>.Shared.Rent ( headers.Length * 2 );
@@ -409,7 +411,7 @@ ParseFailed:
 
                     headers [ headerCount++ ] = new HttpHeader (
                         headerBlock.Slice ( cursor, colonIndex ),
-                        headerBlock.Slice ( cursor + colonIndex + 1 + (rawValue.Length - valueSpan.Length), valueSpan.Length )
+                        headerBlock.Slice ( cursor + colonIndex + 1 + leadingTrim, valueSpan.Length )
                     );
                 }
 

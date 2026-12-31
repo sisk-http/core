@@ -274,10 +274,15 @@ namespace Sisk.Core.Http {
         public StringKeyStoreCollection Cookies {
             get {
                 if (cookies is null) {
-                    string? cookieHeader = listenerRequest.Headers [ HttpKnownHeaderNames.Cookie ];
                     StringKeyStoreCollection store = new StringKeyStoreCollection ();
-                    if (cookieHeader is not null) {
-                        store.ImportCookieString ( cookieHeader );
+                    // 2026-12-31: Headers[name] joins multiple Cookie lines with commas, merging distinct cookies into one value.
+                    string? []? cookieValues = listenerRequest.Headers.GetValues ( HttpKnownHeaderNames.Cookie );
+                    if (cookieValues is not null) {
+                        foreach (string? cookieValue in cookieValues) {
+                            if (cookieValue is not null) {
+                                store.ImportCookieString ( cookieValue );
+                            }
+                        }
                     }
                     store.MakeReadOnly ();
                     cookies = store;
