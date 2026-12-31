@@ -77,7 +77,7 @@ public sealed class CadenteHeaderValueTests {
     [DataRow ( true )]
     public async Task MultipleCookieLines_AreImportedAsSeparateCookies ( bool cadente ) {
         string response = await SendRawAsync ( cadente, port => (
-            $"GET /echo HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: a=1\r\nCookie: b=2\r\nConnection: close\r\n\r\n",
+            $"GET /echo HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: a=1\r\nCookie: b=2\r\nConnection: close\r\n\r\n",
             new Dictionary<string, string> {
                 [ "cookie-a" ] = "1",
                 [ "cookie-b" ] = "2"
@@ -91,7 +91,7 @@ public sealed class CadenteHeaderValueTests {
     [DataRow ( true )]
     public async Task SingleCookieLine_WithSemicolons_IsUnchanged ( bool cadente ) {
         string response = await SendRawAsync ( cadente, port => (
-            $"GET /echo HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: a=1; b=2\r\nConnection: close\r\n\r\n",
+            $"GET /echo HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: a=1; b=2\r\nConnection: close\r\n\r\n",
             new Dictionary<string, string> {
                 [ "cookie-a" ] = "1",
                 [ "cookie-b" ] = "2"
@@ -105,9 +105,9 @@ public sealed class CadenteHeaderValueTests {
     [DataRow ( true )]
     public async Task HeaderValue_TrailingSpace_MatchesAcrossEngines ( bool cadente ) {
         string response = await SendRawAsync ( cadente, port => (
-            $"GET /echo HTTP/1.1\r\nHost:  localhost:{port} \r\nX-Test:  value \r\nConnection: close\r\n\r\n",
+            $"GET /echo HTTP/1.1\r\nHost:  127.0.0.1:{port} \r\nX-Test:  value \r\nConnection: close\r\n\r\n",
             new Dictionary<string, string> {
-                [ "host" ] = $"localhost:{port}",
+                [ "host" ] = $"127.0.0.1:{port}",
                 [ "x-test" ] = "value"
             } ) );
 
