@@ -40,13 +40,30 @@ namespace Sisk.Core.Http.Streams {
         internal void RegisterEventSource ( HttpRequestEventSource src ) {
             // only register identified event sources
             if (src.Identifier != null) {
+                HttpRequestEventSource [] toClose;
+
                 lock (_eventSources) {
-                    HttpRequestEventSource [] toClose = Find ( p => p == src.Identifier );
-                    foreach (HttpRequestEventSource ev in toClose) {
-                        ev.Close ();
-                    }
+                    toClose = Find ( p => p == src.Identifier );
                     _eventSources.Add ( src );
                 }
+
+                // Close duplicates outside the lock: Close flushes synchronously to the
+                // client stream and may block indefinitely on a client that does not read,
+                // which would otherwise retain the collection lock and stall every other
+                // collection operation. 2026-12-31: src is added first so a blocked or
+                // failing close cannot prevent the new registration from being visible.
+                foreach (HttpRequestEventSource ev in toClose) {
+                    try {
+                        ev.Close ();
+                    }
+                    catch (Exception) {
+                        // A duplicate that fails to close must not prevent closing the
+                        // remaining duplicates or firing the registration event. Stream
+                        // failures are already swallowed by Flush; this guards the rest
+                        // of Close/Dispose (e.g. an unregistration handler).
+                    }
+                }
+
                 OnEventSourceRegistered?.Invoke ( this, src );
             }
         }

@@ -161,10 +161,11 @@ namespace Sisk.Core.Http.Streams {
                 throw new InvalidOperationException ( SR.HttpRequestEventSource_KeepAliveDisposed );
             }
 
-            CancellationTokenSource cts = new CancellationTokenSource ( maximumIdleTolerance );
-            cts.Token.Register ( () => sseTerminationSource.TrySetCanceled () );
-
-            await sseTerminationSource.Task.ConfigureAwait ( false );
+            // WaitAsync cancels only this wait when the timeout elapses; the shared
+            // termination task completes only on real termination (Dispose/failure).
+            // 2026-12-31: cancelling the shared TCS here poisoned every other waiter.
+            using CancellationTokenSource timeoutSource = new CancellationTokenSource ( maximumIdleTolerance );
+            await sseTerminationSource.Task.WaitAsync ( timeoutSource.Token ).ConfigureAwait ( false );
         }
 
         /// <summary>
@@ -177,9 +178,9 @@ namespace Sisk.Core.Http.Streams {
                 throw new InvalidOperationException ( SR.HttpRequestEventSource_KeepAliveDisposed );
             }
 
-            cancellation.Register ( () => sseTerminationSource.TrySetCanceled () );
-
-            await sseTerminationSource.Task.ConfigureAwait ( false );
+            // WaitAsync cancels only this wait; cancelling the caller's token must not
+            // cancel the shared termination task observed by other waiters.
+            await sseTerminationSource.Task.WaitAsync ( cancellation ).ConfigureAwait ( false );
         }
 
         /// <summary>
