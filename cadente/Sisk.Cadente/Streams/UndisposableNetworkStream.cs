@@ -18,6 +18,7 @@ sealed class UndisposableNetworkStream : Stream {
     private readonly Action? pendingHeadersWritten;
     private readonly long contentLength;
     private readonly Action? contentLengthExceeded;
+    private readonly Action? contentLengthUnderflow;
     private long bytesWritten;
     private bool contentLengthViolated;
 
@@ -26,13 +27,14 @@ sealed class UndisposableNetworkStream : Stream {
         contentLength = -1;
     }
 
-    public UndisposableNetworkStream ( Stream baseStream, Memory<byte> responseBuffer, int pendingHeaderLength, Action pendingHeadersWritten, long contentLength = -1, Action? contentLengthExceeded = null ) {
+    public UndisposableNetworkStream ( Stream baseStream, Memory<byte> responseBuffer, int pendingHeaderLength, Action pendingHeadersWritten, long contentLength = -1, Action? contentLengthExceeded = null, Action? contentLengthUnderflow = null ) {
         this.baseStream = baseStream;
         this.responseBuffer = responseBuffer;
         this.pendingHeaderLength = pendingHeaderLength;
         this.pendingHeadersWritten = pendingHeadersWritten;
         this.contentLength = contentLength;
         this.contentLengthExceeded = contentLengthExceeded;
+        this.contentLengthUnderflow = contentLengthUnderflow;
     }
 
     internal bool HasPendingHeaders => pendingHeaderLength > 0;
@@ -132,15 +134,16 @@ sealed class UndisposableNetworkStream : Stream {
     protected override void Dispose ( bool disposing ) {
         if (disposing) {
             WritePendingHeaders ();
+            ThrowIfContentLengthUnderflow ();
         }
     }
 
-    public override ValueTask DisposeAsync () {
+    public override async ValueTask DisposeAsync () {
         if (pendingHeaderLength > 0) {
-            return FlushPendingHeadersAsync ( default );
+            await FlushPendingHeadersAsync ( default ).ConfigureAwait ( false );
         }
 
-        return ValueTask.CompletedTask;
+        ThrowIfContentLengthUnderflow ();
     }
 
     // 2026-12-30: reject writes past the declared Content-Length before any byte (including
@@ -153,6 +156,19 @@ sealed class UndisposableNetworkStream : Stream {
         pendingHeaderLength = 0;
         contentLengthExceeded?.Invoke ();
         throw new ProtocolViolationException ( SR.HttpHostContext_ContentLengthExceeded );
+    }
+
+    // 2026-12-31: closing below the declared Content-Length would leave keep-alive
+    // framing short by the missing bytes and let the next response be consumed as
+    // this body (RFC 9112 §6.3); abort the connection like the Default engine.
+    private void ThrowIfContentLengthUnderflow () {
+        if (contentLengthViolated || contentLength < 0 || bytesWritten >= contentLength)
+            return;
+
+        contentLengthViolated = true;
+        pendingHeaderLength = 0;
+        contentLengthUnderflow?.Invoke ();
+        throw new InvalidOperationException ( SR.HttpHostContext_ContentLengthUnderflow );
     }
 
     internal void WritePendingHeaders () {
