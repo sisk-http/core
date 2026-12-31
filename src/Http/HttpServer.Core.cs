@@ -523,6 +523,14 @@ public partial class HttpServer {
 
 finishSending:
 #region Step 5 - Close streams and send response
+            // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): this Close() sends the response
+            // before the finally block runs, so the unread-Expect check must happen here
+            // too. On the Default engine setting KeepAlive=false after Close() is too
+            // late: the headers are already flushed without Connection: close.
+            if (ShouldCloseForUnreadExpectBody ( request )) {
+                baseResponse.KeepAlive = false;
+            }
+
             if (srContext._deferredActions.IsEmpty) {
                 baseResponse.Close ();
             }
