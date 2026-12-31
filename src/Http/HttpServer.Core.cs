@@ -329,13 +329,18 @@ public partial class HttpServer {
                 return;
             }
 
-            // 2026-12-31: HTTP.sys (Default engine) only sends 100 Continue when the Expect
-            // field is exactly "100-continue". With a list, duplicate headers, unknown member
-            // or parameters, HTTP.sys waits for the request body without sending 100 or a
-            // final response, violating RFC 9110 §10.1.1 (MUST NOT wait for content before
-            // sending 100 Continue). Respond 417 before routing; the client can retry without
-            // Expect. The definitive fix is HTTP.sys accepting Expect lists; this workaround
-            // can be removed when that happens. Cadente handles Expect lists and is unaffected.
+            // 2026-12-31: the Default engine (HttpListenerAbstractEngine) only sends
+            // 100 Continue when the Expect field is exactly "100-continue": on Windows
+            // that host is HTTP.sys, on Linux the managed HttpListener, which may treat
+            // Expect lists and duplicates differently (the regression tests tolerate
+            // 100+200 for exact duplicate headers on Linux). With a list, duplicate
+            // headers, unknown member or parameters, HTTP.sys waits for the request body
+            // without sending 100 or a final response, violating RFC 9110 §10.1.1 (MUST
+            // NOT wait for content before sending 100 Continue). The 417 check below
+            // applies to unsupported Expect values on both Default hosts. Respond 417
+            // before routing; the client can retry without Expect. The definitive fix is
+            // the host accepting Expect lists; this workaround can be removed when that
+            // happens. Cadente handles Expect lists and is unaffected.
             if (currentConfig.Engine is HttpListenerAbstractEngine
                 && HasUnsupportedDefaultExpect ( request.Headers.Expect )) {
                 executionResult.Status = HttpServerExecutionStatus.MalformedRequest;

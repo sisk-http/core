@@ -93,7 +93,7 @@ public sealed class ExpectUnsupportedDefaultTests {
     }
 
     [TestMethod]
-    public async Task DuplicateExactExpectHeaders_WithDeclaredBody_Returns417AndCloses () {
+    public async Task DuplicateExactExpectHeaders_WithDeclaredBody_CompletesWithoutHanging () {
         AssertDefaultEngineOnly ();
         using var invocation = new HandlerInvocation ();
         using var host = StartServer ( invocation );
@@ -104,11 +104,12 @@ public sealed class ExpectUnsupportedDefaultTests {
         await WriteAsciiAsync ( stream,
             "POST /echo HTTP/1.1\r\nHost: " + Authority ( host ) + "\r\nExpect: 100-continue\r\nExpect: 100-continue\r\nContent-Length: 5\r\nConnection: close\r\n\r\n" );
 
-        // 2026-12-31: on Windows HTTP.sys joins the duplicate headers, so the 417 check
-        // fires. The managed HttpListener on Linux keeps only the first Expect value
-        // ("100-continue") and sends 100 Continue; the body is then read normally.
-        // Either outcome completes the exchange without hanging; the 417 path must not
-        // run the handler, the 100 path must echo the body.
+        // 2026-12-31: the contract is "complete without hanging", with the outcome
+        // depending on the Default host. On Windows, HTTP.sys joins the duplicate
+        // headers ("100-continue, 100-continue"), so the 417 check fires and the handler
+        // must not run. On Linux, the managed HttpListener keeps only the first Expect
+        // value ("100-continue") and sends 100 Continue; the body is then read normally
+        // and echoed. Either completed outcome satisfies the contract.
         string firstResponse = await ReadUntilHeaderEndAsync ( stream );
 
         if (firstResponse.Contains ( "HTTP/1.1 417", StringComparison.Ordinal )) {
