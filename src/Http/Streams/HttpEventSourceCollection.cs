@@ -41,7 +41,7 @@ namespace Sisk.Core.Http.Streams {
             // only register identified event sources
             if (src.Identifier != null) {
                 lock (_eventSources) {
-                    HttpRequestEventSource [] toClose = Find ( p => p == src.Identifier );
+                    HttpRequestEventSource [] toClose = FindUnsafe ( p => p == src.Identifier );
                     foreach (HttpRequestEventSource ev in toClose) {
                         ev.Close ();
                     }
@@ -54,10 +54,22 @@ namespace Sisk.Core.Http.Streams {
         /// <summary>
         /// Gets an number indicating the amount of active event source connections.
         /// </summary>
-        public int ActiveConnections { get => _eventSources.Count ( ev => ev.IsActive ); }
+        public int ActiveConnections {
+            get {
+                lock (_eventSources) {
+                    return ActiveConnectionsUnsafe ();
+                }
+            }
+        }
 
         /// <inheritdoc/>
-        public int Count => ((IReadOnlyCollection<HttpRequestEventSource>) _eventSources).Count;
+        public int Count {
+            get {
+                lock (_eventSources) {
+                    return _eventSources.Count;
+                }
+            }
+        }
 
         /// <summary>
         /// Gets the event source connection for the specified identifier.
@@ -65,8 +77,7 @@ namespace Sisk.Core.Http.Streams {
         /// <param name="identifier">The event source identifier.</param>
         public HttpRequestEventSource? GetByIdentifier ( string identifier ) {
             lock (_eventSources) {
-                HttpRequestEventSource? src = _eventSources.Where ( es => es.Identifier == identifier ).FirstOrDefault ();
-                return src;
+                return GetByIdentifierUnsafe ( identifier );
             }
         }
 
@@ -76,11 +87,7 @@ namespace Sisk.Core.Http.Streams {
         /// <param name="predicate">The expression on the an non-empty event source identifier.</param>
         public HttpRequestEventSource [] Find ( Func<string, bool> predicate ) {
             lock (_eventSources) {
-                return _eventSources.Where ( e => {
-                    if (!e.IsActive || e.Identifier is null)
-                        return false;
-                    return predicate ( e.Identifier );
-                } ).ToArray ();
+                return FindUnsafe ( predicate );
             }
         }
 
@@ -89,8 +96,29 @@ namespace Sisk.Core.Http.Streams {
         /// </summary>
         public HttpRequestEventSource [] All () {
             lock (_eventSources) {
-                return _eventSources.Where ( e => e.IsActive ).ToArray ();
+                return AllUnsafe ();
             }
+        }
+
+        // 2026-12-31: helpers assume lock (_eventSources) is already held; public readers lock once so enumeration never observes a live List mutation (SISK-REALTIME-COLLECTION-ENUM-001).
+        private int ActiveConnectionsUnsafe () {
+            return _eventSources.Count ( ev => ev.IsActive );
+        }
+
+        private HttpRequestEventSource? GetByIdentifierUnsafe ( string identifier ) {
+            return _eventSources.Where ( es => es.Identifier == identifier ).FirstOrDefault ();
+        }
+
+        private HttpRequestEventSource [] FindUnsafe ( Func<string, bool> predicate ) {
+            return _eventSources.Where ( e => {
+                if (!e.IsActive || e.Identifier is null)
+                    return false;
+                return predicate ( e.Identifier );
+            } ).ToArray ();
+        }
+
+        private HttpRequestEventSource [] AllUnsafe () {
+            return _eventSources.Where ( e => e.IsActive ).ToArray ();
         }
 
         /// <summary>
@@ -110,7 +138,11 @@ namespace Sisk.Core.Http.Streams {
 
         /// <inheritdoc/>
         public IEnumerator<HttpRequestEventSource> GetEnumerator () {
-            return _eventSources.Where ( e => e.IsActive ).GetEnumerator ();
+            // 2026-12-31: snapshot under lock; returning a live filtered enumerator threw InvalidOperationException when a source unregistered mid-enumeration (SISK-REALTIME-COLLECTION-ENUM-001).
+            lock (_eventSources) {
+                HttpRequestEventSource [] snapshot = _eventSources.Where ( e => e.IsActive ).ToArray ();
+                return ((IEnumerable<HttpRequestEventSource>) snapshot).GetEnumerator ();
+            }
         }
 
         /// <inheritdoc/>

@@ -17,7 +17,8 @@ namespace Sisk.Core.Http.Streams {
     public sealed class HttpWebSocketConnectionCollection : IReadOnlyCollection<HttpWebSocket> {
         internal List<HttpWebSocket> _ws = new List<HttpWebSocket> ();
 
-        IEnumerable<HttpWebSocket> ActiveConnectionsEnumerable => _ws.Where ( ws => !ws.IsClosed );
+        // 2026-12-31: callers must hold lock (_ws); public readers take the lock or materialize a snapshot so enumeration never observes a live List mutation.
+        IEnumerable<HttpWebSocket> ActiveConnectionsEnumerableUnsafe => _ws.Where ( ws => !ws.IsClosed );
 
         /// <summary>
         /// Represents an event that is fired when an <see cref="HttpWebSocket"/> is registered in this collection.
@@ -35,7 +36,7 @@ namespace Sisk.Core.Http.Streams {
             if (src._identifier != null) {
                 lock (_ws) {
                     // close another websockets with same identifier
-                    HttpWebSocket [] wsId = Find ( s => s == src._identifier );
+                    HttpWebSocket [] wsId = FindUnsafe ( s => s == src._identifier );
                     foreach (HttpWebSocket ws in wsId) {
                         _ws.Remove ( ws );
                         ws.Dispose ();
@@ -60,8 +61,7 @@ namespace Sisk.Core.Http.Streams {
         /// <param name="identifier">The Web Socket identifier.</param>
         public HttpWebSocket? GetByIdentifier ( string identifier ) {
             lock (_ws) {
-                HttpWebSocket? src = ActiveConnectionsEnumerable.Where ( es => es.Identifier == identifier ).FirstOrDefault ();
-                return src;
+                return GetByIdentifierUnsafe ( identifier );
             }
         }
 
@@ -71,7 +71,7 @@ namespace Sisk.Core.Http.Streams {
         /// <param name="predicate">The expression on the an non-empty Web Socket identifier.</param>
         public HttpWebSocket [] Find ( Func<string, bool> predicate ) {
             lock (_ws) {
-                return ActiveConnectionsEnumerable.Where ( e => e.Identifier != null && predicate ( e.Identifier ) ).ToArray ();
+                return FindUnsafe ( predicate );
             }
         }
 
@@ -80,17 +80,41 @@ namespace Sisk.Core.Http.Streams {
         /// </summary>
         public HttpWebSocket [] All () {
             lock (_ws) {
-                return ActiveConnectionsEnumerable.ToArray ();
+                return AllUnsafe ();
             }
+        }
+
+        private HttpWebSocket? GetByIdentifierUnsafe ( string identifier ) {
+            return ActiveConnectionsEnumerableUnsafe.Where ( es => es.Identifier == identifier ).FirstOrDefault ();
+        }
+
+        private HttpWebSocket [] FindUnsafe ( Func<string, bool> predicate ) {
+            return ActiveConnectionsEnumerableUnsafe.Where ( e => e.Identifier != null && predicate ( e.Identifier ) ).ToArray ();
+        }
+
+        private HttpWebSocket [] AllUnsafe () {
+            return ActiveConnectionsEnumerableUnsafe.ToArray ();
         }
 
         /// <summary>
         /// Gets an number indicating the amount of active web socket connections.
         /// </summary>
-        public int ActiveConnections { get => ActiveConnectionsEnumerable.Count (); }
+        public int ActiveConnections {
+            get {
+                lock (_ws) {
+                    return ActiveConnectionsEnumerableUnsafe.Count ();
+                }
+            }
+        }
 
         /// <inheritdoc/>
-        public int Count => _ws.Count;
+        public int Count {
+            get {
+                lock (_ws) {
+                    return _ws.Count;
+                }
+            }
+        }
 
         /// <summary>
         /// Closes all registered and active <see cref="HttpWebSocket"/> in this collections.
@@ -107,12 +131,15 @@ namespace Sisk.Core.Http.Streams {
 
         /// <inheritdoc/>
         public IEnumerator<HttpWebSocket> GetEnumerator () {
-            return ((IEnumerable<HttpWebSocket>) _ws).GetEnumerator ();
+            // 2026-12-31: snapshot under lock; returning the live List enumerator threw InvalidOperationException when a connection unregistered mid-enumeration (SISK-REALTIME-COLLECTION-ENUM-001).
+            lock (_ws) {
+                return ((IEnumerable<HttpWebSocket>) _ws.ToArray ()).GetEnumerator ();
+            }
         }
 
         /// <inheritdoc/>
         IEnumerator IEnumerable.GetEnumerator () {
-            return ((IEnumerable) _ws).GetEnumerator ();
+            return GetEnumerator ();
         }
     }
 
