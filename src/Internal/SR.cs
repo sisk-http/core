@@ -14,6 +14,7 @@ static partial class SR {
     public const string MultipartObject_BoundaryMissing = "No boundary was specified for this multipart form content.";
     public const string MultipartObject_EmptyFieldName = "Content-part object position {0} cannot have an empty field name.";
     public const string MultipartObject_MissingName = "part must have a name.";
+    public const string MultipartObject_InvalidContentDisposition = "part has an invalid Content-Disposition header.";
     public const string MultipartFormCollection_KeyNotFound = "No multipart form field named \"{0}\" was found.";
     public const string MultipartFormReader_InvalidData = "Cannot read the specified multipart-form data request: {0}";
     public const string MultipartFormReader_Exception = "Caught an exception while trying to read the multipart form request: {0}";

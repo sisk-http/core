@@ -31,8 +31,7 @@ namespace Sisk.Core.Entity {
         public string? Filename {
             get {
                 var contentDisposition = Headers.ContentDisposition;
-                if (contentDisposition != null) {
-                    var parsedResult = ContentDispositionHeaderValue.Parse ( contentDisposition );
+                if (contentDisposition != null && ContentDispositionHeaderValue.TryParse ( contentDisposition, out var parsedResult )) {
                     return (parsedResult.FileName ?? parsedResult.FileNameStar)?.Trim ( '"' );
                 }
                 return null;
@@ -46,7 +45,10 @@ namespace Sisk.Core.Entity {
             get {
                 var contentDisposition = Headers.ContentDisposition;
                 if (contentDisposition != null) {
-                    if (ContentDispositionHeaderValue.Parse ( contentDisposition ).Name is { } name) {
+                    if (!ContentDispositionHeaderValue.TryParse ( contentDisposition, out var parsedResult )) {
+                        throw new Sisk.Core.Http.HttpRequestException ( SR.Format ( SR.MultipartFormReader_InvalidData, SR.MultipartObject_InvalidContentDisposition ) );
+                    }
+                    if (parsedResult.Name is { } name) {
                         return name.Trim ( '"' );
                     }
                 }
