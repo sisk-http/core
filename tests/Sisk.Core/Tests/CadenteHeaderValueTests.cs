@@ -131,30 +131,13 @@ public sealed class CadenteHeaderValueTests {
         int port = GetFreePort ();
 
         // Both engines go through HttpServer so the production HttpRequest (Headers/Cookies) is exercised.
+        // No TCP readiness probe: an empty probe connection can be coalesced with the real request
+        // by HttpListener on Linux, dropping its first header line.
         using var server = CreateServer ( port, cadente );
-        await WaitForListeningAsync ( port );
         (string request, Dictionary<string, string> expected) = buildRequest ( port );
         string response = await SendAndReadAsync ( port, request );
         AssertEchoMatches ( response, expected );
         return response;
-    }
-
-    private static async Task WaitForListeningAsync ( int port ) {
-        // The Default engine binds asynchronously; wait until the port accepts connections (Linux CI race).
-        DateTime deadline = DateTime.UtcNow.AddSeconds ( 5 );
-        while (DateTime.UtcNow < deadline) {
-            try {
-                using var probe = new TcpClient ();
-                using var cts = new CancellationTokenSource ( TimeSpan.FromMilliseconds ( 250 ) );
-                await probe.ConnectAsync ( IPAddress.Loopback, port, cts.Token );
-                return;
-            }
-            catch (Exception ex) when (ex is SocketException or OperationCanceledException) {
-                await Task.Delay ( 25 );
-            }
-        }
-
-        throw new TimeoutException ( $"Server did not start listening on port {port} within 5 seconds." );
     }
 
     private static HttpServerHostContext CreateServer ( int port, bool cadente ) {
