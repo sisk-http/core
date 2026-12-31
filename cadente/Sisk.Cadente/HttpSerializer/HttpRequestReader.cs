@@ -30,6 +30,7 @@ static class HttpRequestReader {
     private static ReadOnlySpan<byte> Http10 => "HTTP/1.0"u8;
     private static ReadOnlySpan<byte> Http11 => "HTTP/1.1"u8;
     private static ReadOnlySpan<byte> CloseValue => "close"u8;
+    private static ReadOnlySpan<byte> KeepAliveValue => "keep-alive"u8;
     private static ReadOnlySpan<byte> ContinueValue => "100-continue"u8;
     private static ReadOnlySpan<byte> ChunkedValue => "chunked"u8;
 
@@ -200,7 +201,9 @@ static class HttpRequestReader {
         int cursor = protocolLineEnd + 1;
 
         long contentLength = 0;
-        bool keepAliveEnabled = !protocol.Span.SequenceEqual ( Http10 );
+        bool isHttp10 = protocol.Span.SequenceEqual ( Http10 );
+        bool connectionCloseRequested = false;
+        bool connectionKeepAliveRequested = false;
         bool expect100 = false;
         bool isChunked = false;
         bool seenTransferEncoding = false;
@@ -300,10 +303,16 @@ static class HttpRequestReader {
                         }
                         break;
                     case 1: // Connection
-                        keepAliveEnabled = !TokenListContains ( valueSpan, CloseValue );
+                        // 2026-12-31: Connection is a #token list combined across lines (RFC 9110 §5.3);
+                        // close wins regardless of order, and HTTP/1.0 only keeps alive with an
+                        // explicit keep-alive token and no close.
+                        connectionCloseRequested |= TokenListContains ( valueSpan, CloseValue );
+                        connectionKeepAliveRequested |= TokenListContains ( valueSpan, KeepAliveValue );
                         break;
                     case 2: // Expect
-                        expect100 = TokenListContains ( valueSpan, ContinueValue );
+                        // 2026-12-31: Expect is a #expectation list combined across lines (RFC 9110 §5.3);
+                        // a later non-100-continue line must not cancel an earlier 100-continue.
+                        expect100 |= TokenListContains ( valueSpan, ContinueValue );
                         break;
                     case 3: // Transfer-Encoding
                         if (seenTransferEncoding) {
@@ -346,6 +355,13 @@ HeadersComplete:
                 return null;
             }
 
+            // 2026-12-31: HTTP/1.1 defaults to keep-alive and HTTP/1.0 to close; close always wins.
+            bool keepAliveEnabled = !connectionCloseRequested
+                && (!isHttp10 || connectionKeepAliveRequested);
+
+            // 2026-12-31: 100-continue only applies to HTTP/1.1 (RFC 9110 §10.1.1).
+            bool isExpecting100 = expect100 && protocol.Span.SequenceEqual ( Http11 );
+
             return new HttpRequestBase {
                 HeaderLength = cursor,
                 MethodRef = method,
@@ -354,7 +370,7 @@ HeadersComplete:
                 ContentLength = contentLength,
                 CanKeepAlive = keepAliveEnabled,
                 IsChunked = isChunked,
-                IsExpecting100 = expect100,
+                IsExpecting100 = isExpecting100,
                 BufferedContent = buffer.Slice ( cursor )
             };
 

@@ -101,7 +101,9 @@ public sealed class HttpHostContext {
         }
     }
 
-    internal bool ShouldCloseConnection => !KeepAlive || !Request.CanKeepAlive;
+    // 2026-12-31: a final response that skips draining an expected body closes the
+    // connection (RFC 9110 §10.1.1), so the response must advertise Connection: close.
+    internal bool ShouldCloseConnection => !KeepAlive || !Request.CanKeepAlive || ShouldSkipRequestBodyDrain;
 
     internal bool ShouldSkipRequestBodyDrain => Request.IsExpectingContinue
         && Request._readingStream is null
@@ -371,6 +373,9 @@ public sealed class HttpHostContext {
         /// </summary>
         /// <param name="content">The response body bytes to write.</param>
         public void WriteInlineContent ( ReadOnlySpan<byte> content ) {
+            // 2026-12-31: inline responses serialize headers immediately, so the
+            // Connection: close decision must be applied before PrepareResponseStream.
+            _session.PrepareResponseConnectionHeader ();
             PrepareResponseStream ( chunked: false );
             if (StatusForbidsResponseBody ( StatusCode )) {
                 content = ReadOnlySpan<byte>.Empty;
@@ -390,6 +395,9 @@ public sealed class HttpHostContext {
             if (cancellationToken.IsCancellationRequested)
                 return ValueTask.FromCanceled ( cancellationToken );
 
+            // 2026-12-31: inline responses serialize headers immediately, so the
+            // Connection: close decision must be applied before PrepareResponseStream.
+            _session.PrepareResponseConnectionHeader ();
             PrepareResponseStream ( chunked: false );
             if (StatusForbidsResponseBody ( StatusCode )) {
                 content = ReadOnlyMemory<byte>.Empty;
