@@ -239,6 +239,15 @@ namespace Sisk.Core.Http {
         /// </summary>
         public bool HasContents { get => ContentLength > 0; }
 
+        // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): true once the handler started
+        // consuming the request body through GetRequestStream()/RawBody (requestInputStream/
+        // contentBytes) or switched to a streaming response (streamingEntity). HttpServer
+        // uses this to decide whether an unread Expect: 100-continue body must close the
+        // connection (RFC 9110 §10.1.1) instead of being drained for keep-alive.
+        // HasContents alone is not enough: it is false for chunked bodies
+        // (ContentLength == -1), which can still be unread.
+        internal bool IsRequestBodyReadStarted => contentBytes is not null || requestInputStream is not null || streamingEntity is not null;
+
         /// <summary>
         /// Gets the HTTP request headers.
         /// </summary>

@@ -21,6 +21,24 @@ namespace Sisk.Core.Http;
 
 public partial class HttpServer {
 
+    // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): the Expect header is a comma-separated
+    // list (the header indexer joins repeated fields with ", "), so match the
+    // 100-continue token instead of a substring: "foo100-continue" or "100-continuex"
+    // must not be treated as an expectation.
+    private static bool HasExpect100Continue ( HttpRequest request ) {
+        string? expect = request.Headers.Expect;
+        if (string.IsNullOrWhiteSpace ( expect )) {
+            return false;
+        }
+
+        foreach (string token in expect.Split ( ',' )) {
+            if (string.Equals ( token.Trim (), "100-continue", StringComparison.OrdinalIgnoreCase )) {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     internal static void ApplyHttpContentHeaders ( HttpServerEngineContextResponse response, HttpContentHeaders contentHeaders ) {
         // content-length is applied outside this method
@@ -326,6 +344,19 @@ public partial class HttpServer {
             if (isContentLenOutsideUserBounds) {
                 executionResult.Status = HttpServerExecutionStatus.ContentTooLarge;
                 baseResponse.StatusCode = 413;
+
+                // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): with Expect: 100-continue the
+                // client is waiting for an interim response and has not sent the body.
+                // Answering with the final 413 without reading the body must close the
+                // connection (RFC 9110 §10.1.1: a server that responds with a final status
+                // before reading the entire request body SHOULD send Connection: close);
+                // otherwise the next request on a reused connection is consumed as this
+                // body. Without Expect the body was already sent with the headers and is
+                // drained below, keeping the connection alive.
+                if (HasExpect100Continue ( request )) {
+                    baseResponse.KeepAlive = false;
+                }
+
                 return;
             }
 
@@ -433,6 +464,17 @@ public partial class HttpServer {
             // are completed, until the pool becomes responsive again. Closing the connection forces the client to enter a new
             // message pool and prevents it from being stuck until the next message is read.
             if (!srContext._deferredActions.IsEmpty) {
+                baseResponse.KeepAlive = false;
+            }
+
+            // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): same RFC 9110 §10.1.1 rule as
+            // the 413 path above. When the handler answered without ever starting to read
+            // an Expect: 100-continue body, the client may still be waiting for 100 (or
+            // sends the body only after it), so the unread body must not be treated as
+            // drainable keep-alive content. If the handler did start reading (even
+            // partially), the remainder is drained and keep-alive stands.
+            // ContentLength != 0 also covers chunked bodies (ContentLength == -1).
+            if (HasExpect100Continue ( request ) && request.ContentLength != 0 && !request.IsRequestBodyReadStarted) {
                 baseResponse.KeepAlive = false;
             }
 
