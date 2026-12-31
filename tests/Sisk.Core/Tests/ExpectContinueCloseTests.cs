@@ -182,6 +182,78 @@ public sealed class ExpectContinueCloseTests {
         Assert.AreEqual ( "ok", await get.Content.ReadAsStringAsync () );
     }
 
+    [TestMethod]
+    public async Task ExpectHandlerThatThrows_ClosesConnectionWithout100 () {
+        using var host = StartServer ();
+
+        using var client = new TcpClient ();
+        await ConnectAsync ( client, host );
+        await using var stream = client.GetStream ();
+
+        await WriteAsciiAsync ( stream,
+            $"POST /throw HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 512\r\n\r\n" );
+
+        (string response, bool eof) = await ReadUntilEofOrIdleAsync ( stream );
+        StringAssert.Contains ( response, "HTTP/1.1 500" );
+        StringAssert.Contains ( response, "Connection: close" );
+        // 2026-12-31: Do not assert on the absence of 100 Continue here: the non-Windows
+        // HttpListener may emit it before the final response. The contract under test
+        // is 500 + Connection: close + EOF.
+        Assert.IsTrue ( eof, $"Connection must be closed after the unread Expect body on the exception path. Raw: {response}" );
+
+        string? followUp = await TrySendAndReadAsync ( stream, "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n" );
+        Assert.IsTrue ( followUp is null || !followUp.Contains ( "HTTP/1.1 200", StringComparison.Ordinal ),
+            $"Closed connection must not serve the next request. Raw: {followUp}" );
+    }
+
+    [TestMethod]
+    public async Task ExpectHandlerThatThrowsAfterReadingBody_KeepsConnectionAlive () {
+        using var host = StartServer ();
+
+        using var client = new TcpClient ();
+        await ConnectAsync ( client, host );
+        await using var stream = client.GetStream ();
+
+        await WriteAsciiAsync ( stream,
+            $"POST /throw-read HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 512\r\n\r\n" );
+
+        string interim = await ReadResponseAsync ( stream );
+        StringAssert.Contains ( interim, "HTTP/1.1 100 Continue" );
+
+        await WriteAsciiAsync ( stream, new string ( 'b', 512 ) );
+        string response = await ReadResponseAsync ( stream );
+        StringAssert.Contains ( response, "HTTP/1.1 500" );
+        Assert.IsFalse ( HasConnectionClose ( response ),
+            $"A read Expect body must keep the connection alive even on the exception path. Raw: {response}" );
+
+        await WriteAsciiAsync ( stream, "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" );
+        string okResponse = await ReadUntilClosedAsync ( stream );
+        StringAssert.Contains ( okResponse, "HTTP/1.1 200" );
+        StringAssert.EndsWith ( okResponse, "ok" );
+    }
+
+    [TestMethod]
+    public async Task ExpectHandlerThatThrowsWithZeroLengthBody_KeepsConnectionAlive () {
+        using var host = StartServer ();
+
+        using var client = new TcpClient ();
+        await ConnectAsync ( client, host );
+        await using var stream = client.GetStream ();
+
+        await WriteAsciiAsync ( stream,
+            $"POST /throw HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 0\r\n\r\n" );
+
+        string response = await ReadResponseAsync ( stream );
+        StringAssert.Contains ( response, "HTTP/1.1 500" );
+        Assert.IsFalse ( HasConnectionClose ( response ),
+            $"A zero-length Expect body must keep the connection alive. Raw: {response}" );
+
+        await WriteAsciiAsync ( stream, "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" );
+        string okResponse = await ReadUntilClosedAsync ( stream );
+        StringAssert.Contains ( okResponse, "HTTP/1.1 200" );
+        StringAssert.EndsWith ( okResponse, "ok" );
+    }
+
     private static bool HasConnectionClose ( string response ) =>
         response.Contains ( "Connection: close", StringComparison.OrdinalIgnoreCase );
 
@@ -195,6 +267,11 @@ public sealed class ExpectContinueCloseTests {
                 byte [] buffer = new byte [ 100 ];
                 int read = stream.Read ( buffer, 0, buffer.Length );
                 return new HttpResponse ( $"read={read}" );
+            } );
+            router.MapPost ( "/throw", ( HttpRequest request ) => throw new InvalidOperationException ( "boom" ) );
+            router.MapPost ( "/throw-read", ( HttpRequest request ) => {
+                _ = request.RawBody.Length;
+                throw new InvalidOperationException ( "boom-read" );
             } );
             router.MapGet ( "/ok", ( HttpRequest request ) => new HttpResponse ( "ok" ) );
         }, config => {

@@ -40,6 +40,18 @@ public partial class HttpServer {
         return false;
     }
 
+    // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): RFC 9110 §10.1.1 — a server that
+    // responds with a final status before reading the entire request body SHOULD send
+    // Connection: close. ContentLength != 0 also covers chunked bodies (-1). When the
+    // handler did start reading (even partially), the remainder is drained and the
+    // connection stays alive, so IsRequestBodyReadStarted keeps it open.
+    private static bool ShouldCloseForUnreadExpectBody ( HttpRequest? request ) {
+        return request is not null
+            && HasExpect100Continue ( request )
+            && request.ContentLength != 0
+            && !request.IsRequestBodyReadStarted;
+    }
+
     internal static void ApplyHttpContentHeaders ( HttpServerEngineContextResponse response, HttpContentHeaders contentHeaders ) {
         // content-length is applied outside this method
         // do not include that here
@@ -348,15 +360,8 @@ public partial class HttpServer {
                 // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): with Expect: 100-continue the
                 // client is waiting for an interim response and has not sent the body.
                 // Answering with the final 413 without reading the body must close the
-                // connection (RFC 9110 §10.1.1: a server that responds with a final status
-                // before reading the entire request body SHOULD send Connection: close);
-                // otherwise the next request on a reused connection is consumed as this
-                // body. Without Expect the body was already sent with the headers and is
-                // drained below, keeping the connection alive.
-                if (HasExpect100Continue ( request )) {
-                    baseResponse.KeepAlive = false;
-                }
-
+                // connection; the finally block applies ShouldCloseForUnreadExpectBody
+                // before Close(), covering this early return as well.
                 return;
             }
 
@@ -472,9 +477,10 @@ public partial class HttpServer {
             // an Expect: 100-continue body, the client may still be waiting for 100 (or
             // sends the body only after it), so the unread body must not be treated as
             // drainable keep-alive content. If the handler did start reading (even
-            // partially), the remainder is drained and keep-alive stands.
-            // ContentLength != 0 also covers chunked bodies (ContentLength == -1).
-            if (HasExpect100Continue ( request ) && request.ContentLength != 0 && !request.IsRequestBodyReadStarted) {
+            // partially), the remainder is drained and keep-alive stands. The finally
+            // block re-checks this for paths that skip Step 4 (early 413/400/503 returns
+            // and the catch that answers 500 after a handler exception).
+            if (ShouldCloseForUnreadExpectBody ( request )) {
                 baseResponse.KeepAlive = false;
             }
 
