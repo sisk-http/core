@@ -128,14 +128,33 @@ public sealed class CadenteHeaderValueTests {
     }
 
     private static async Task<string> SendRawAsync ( bool cadente, Func<int, (string Request, Dictionary<string, string> Expected)> buildRequest ) {
-        int port = GetFreePort ();
+        int port = ListeningPort.GetRandomPort ().Port;
 
         // Both engines go through HttpServer so the production HttpRequest (Headers/Cookies) is exercised.
         using var server = CreateServer ( port, cadente );
+        await WaitForListeningAsync ( port );
         (string request, Dictionary<string, string> expected) = buildRequest ( port );
         string response = await SendAndReadAsync ( port, request );
         AssertEchoMatches ( response, expected );
         return response;
+    }
+
+    private static async Task WaitForListeningAsync ( int port ) {
+        // The Default engine binds asynchronously; wait until the port accepts connections (Linux CI race).
+        DateTime deadline = DateTime.UtcNow.AddSeconds ( 5 );
+        while (DateTime.UtcNow < deadline) {
+            try {
+                using var probe = new TcpClient ();
+                using var cts = new CancellationTokenSource ( TimeSpan.FromMilliseconds ( 250 ) );
+                await probe.ConnectAsync ( IPAddress.Loopback, port, cts.Token );
+                return;
+            }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException) {
+                await Task.Delay ( 25 );
+            }
+        }
+
+        throw new TimeoutException ( $"Server did not start listening on port {port} within 5 seconds." );
     }
 
     private static HttpServerHostContext CreateServer ( int port, bool cadente ) {
@@ -184,13 +203,21 @@ public sealed class CadenteHeaderValueTests {
     }
 
     private static async Task<string> SendAndReadAsync ( int port, string request ) {
-        using var client = new TcpClient ();
-        using var ioCts = new CancellationTokenSource ( IoTimeout );
-        await client.ConnectAsync ( IPAddress.Loopback, port, ioCts.Token );
+        // 2026-12-31: the Default (HttpListener) engine can refuse the first connect right after Start(); retry briefly instead of failing on the startup race.
+        for (int attempt = 0; ; attempt++) {
+            try {
+                using var client = new TcpClient ();
+                using var ioCts = new CancellationTokenSource ( IoTimeout );
+                await client.ConnectAsync ( IPAddress.Loopback, port, ioCts.Token );
 
-        await using var stream = client.GetStream ();
-        await stream.WriteAsync ( Encoding.ASCII.GetBytes ( request ), ioCts.Token );
-        return await ReadUntilClosedAsync ( stream, ioCts.Token );
+                await using var stream = client.GetStream ();
+                await stream.WriteAsync ( Encoding.ASCII.GetBytes ( request ), ioCts.Token );
+                return await ReadUntilClosedAsync ( stream, ioCts.Token );
+            }
+            catch (SocketException) when (attempt < 20) {
+                await Task.Delay ( 50 );
+            }
+        }
     }
 
     private static async Task<string> ReadUntilClosedAsync ( NetworkStream stream, CancellationToken cancellationToken ) {
