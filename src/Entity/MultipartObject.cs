@@ -157,7 +157,7 @@ namespace Sisk.Core.Entity {
             string? contentType = req.Headers [ HttpKnownHeaderNames.ContentType ]
                 ?? throw new InvalidOperationException ( SR.MultipartObject_ContentTypeMissing );
 
-            if (!contentType.Contains ( "boundary=" ))
+            if (!contentType.Contains ( "boundary=", StringComparison.OrdinalIgnoreCase ))
                 throw new InvalidOperationException ( SR.MultipartObject_BoundaryMissing );
 
             if (body.Length == 0)

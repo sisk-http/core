@@ -71,6 +71,23 @@ public class MultipartMalformedTests {
         }
     }
 
+    [DataTestMethod]
+    [DataRow ( "multipart/form-data; BOUNDARY=B" )]
+    [DataRow ( "multipart/form-data; Boundary=B" )]
+    [DataRow ( "multipart/form-data; boundary=B" )]
+    [DataRow ( "MULTIPART/FORM-DATA; boundary=B" )]
+    public async Task BoundaryParameterCaseInsensitive_ServerParsesField ( string contentType ) {
+        using (var client = Server.GetHttpClient ()) {
+            var response = await PostRawAsync ( client, "tests/multipart/echo", contentType, Part ( "form-data; name=\"field\"" ) );
+            Assert.AreEqual ( HttpStatusCode.OK, response.StatusCode, $"Content-Type '{contentType}' should return 200, got {(int) response.StatusCode}." );
+            var echoed = await response.Content.ReadFromJsonAsync<List<SimpleMultipartObjectInfo>> ();
+            Assert.IsNotNull ( echoed );
+            Assert.AreEqual ( 1, echoed.Count );
+            Assert.AreEqual ( "field", echoed [ 0 ].Name );
+            Assert.AreEqual ( "value", echoed [ 0 ].Value );
+        }
+    }
+
     [TestMethod]
     public async Task TwoPartsOneMalformed_EchoReturnsBadRequest () {
         using (var client = Server.GetHttpClient ()) {
