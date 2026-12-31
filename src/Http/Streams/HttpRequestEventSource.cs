@@ -28,6 +28,7 @@ namespace Sisk.Core.Http.Streams {
         readonly SemaphoreSlim flushLock = new ( 1, 1 );
         internal ConcurrentQueue<string> sendQueue = new ConcurrentQueue<string> ();
         internal bool hasSentData;
+        private bool hasFlushed;
 
         // 
         // isClosed determines if this instance has some connection or not
@@ -70,6 +71,14 @@ namespace Sisk.Core.Http.Streams {
             pingPolicy = new HttpStreamPingPolicy ( this );
 
             hostServer._eventCollection.RegisterEventSource ( this );
+
+            // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): see HttpResponseStreamManager —
+            // SSE headers are flushed during the handler (first Send/Flush), before
+            // HttpServer Step 4, and on Cadente accessing OutputStream prepares the
+            // Connection header, so decide KeepAlive before any OutputStream use.
+            if (HttpServer.ShouldCloseForUnreadExpectBody ( host )) {
+                res.KeepAlive = false;
+            }
 
             res.SendChunked = true;
             res.AppendHeader ( HttpKnownHeaderNames.CacheControl, "no-store, no-cache" );
@@ -221,6 +230,16 @@ namespace Sisk.Core.Http.Streams {
         internal void Flush () {
             bool disposeOnFailure = false;
 
+            // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): streaming headers are flushed
+            // during the handler, before HttpServer Step 4, so an unread Expect body must
+            // set KeepAlive=false before the first write/flush reaches the engine.
+            // hasSentData cannot gate this: Send/SendAsync set it before calling Flush.
+            if (!hasFlushed
+                && HttpServer.ShouldCloseForUnreadExpectBody ( reqObj )) {
+                res.KeepAlive = false;
+            }
+            hasFlushed = true;
+
             flushLock.Wait ();
             try {
                 while (sendQueue.TryDequeue ( out string? item )) {
@@ -248,6 +267,14 @@ namespace Sisk.Core.Http.Streams {
 
         internal async ValueTask FlushAsync () {
             bool disposeOnFailure = false;
+
+            // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): see Flush — apply the unread
+            // Expect close decision before the first write/flush reaches the engine.
+            if (!hasFlushed
+                && HttpServer.ShouldCloseForUnreadExpectBody ( reqObj )) {
+                res.KeepAlive = false;
+            }
+            hasFlushed = true;
 
             await flushLock.WaitAsync ();
             try {

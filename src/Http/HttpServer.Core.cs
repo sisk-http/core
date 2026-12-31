@@ -44,9 +44,15 @@ public partial class HttpServer {
     // responds with a final status before reading the entire request body SHOULD send
     // Connection: close. ContentLength != 0 also covers chunked bodies (-1). When the
     // handler did start reading (even partially), the remainder is drained and the
-    // connection stays alive, so IsRequestBodyReadStarted keeps it open.
-    private static bool ShouldCloseForUnreadExpectBody ( HttpRequest? request ) {
+    // connection stays alive, so IsRequestBodyReadStarted keeps it open. WebSocket
+    // upgrades are excluded: streamingEntity holding an HttpWebSocket is a hijacked
+    // upgrade, not a streaming HTTP response whose headers were already flushed.
+    // Internal so the streaming response paths (HttpResponseStreamManager,
+    // HttpRequestEventSource) can apply the same decision before their first write,
+    // while the headers can still carry Connection: close.
+    internal static bool ShouldCloseForUnreadExpectBody ( HttpRequest? request ) {
         return request is not null
+            && request.streamingEntity is not Sisk.Core.Http.Streams.HttpWebSocket
             && HasExpect100Continue ( request )
             && request.ContentLength != 0
             && !request.IsRequestBodyReadStarted;

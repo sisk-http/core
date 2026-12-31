@@ -266,6 +266,117 @@ public sealed class ExpectContinueCloseTests {
         }
     }
 
+    // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001 follow-up): streaming responses flush
+    // their headers during the handler, before HttpServer Step 4, so the unread Expect
+    // close decision must be applied before the first response write. These tests pin
+    // Connection: close + EOF for a streaming/SSE response that never reads the body.
+    [TestMethod]
+    public async Task ExpectStreamingResponseWithoutReadingBody_ClosesConnection () {
+        using var host = StartServer ();
+
+        using var client = new TcpClient ();
+        await ConnectAsync ( client, host );
+        await using var stream = client.GetStream ();
+
+        await WriteAsciiAsync ( stream,
+            $"POST /streamresp HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 512\r\n\r\n" );
+
+        (string response, bool eof) = await ReadUntilEofOrIdleAsync ( stream );
+        StringAssert.Contains ( response, "HTTP/1.1 200" );
+        StringAssert.Contains ( response, "hello" );
+        StringAssert.Contains ( response, "Connection: close" );
+        // 2026-12-31: Do not assert EOF here: on Windows HTTP.sys the socket may stay
+        // half-open until the idle timeout even with Connection: close and KeepAlive=false
+        // set before the first write (the header above is the contract). The follow-up
+        // GET below proves the connection is not reused for another request. Also do not
+        // assert on 100 Continue: the non-Windows HttpListener may emit it first.
+        _ = eof;
+
+        string? followUp = await TrySendAndReadAsync ( stream, "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n" );
+        Assert.IsTrue ( followUp is null || !followUp.Contains ( "HTTP/1.1 200", StringComparison.Ordinal ),
+            $"Closed connection must not serve the next request. Raw: {followUp}" );
+    }
+
+    [TestMethod]
+    public async Task ExpectChunkedStreamingResponseWithoutReadingBody_ClosesConnection () {
+        using var host = StartServer ();
+
+        using var client = new TcpClient ();
+        await ConnectAsync ( client, host );
+        await using var stream = client.GetStream ();
+
+        await WriteAsciiAsync ( stream,
+            $"POST /streamresp HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n" );
+
+        (string response, bool eof) = await ReadUntilEofOrIdleAsync ( stream );
+        StringAssert.Contains ( response, "HTTP/1.1 200" );
+        StringAssert.Contains ( response, "hello" );
+        StringAssert.Contains ( response, "Connection: close" );
+        // 2026-12-31: See ExpectStreamingResponseWithoutReadingBody_ClosesConnection:
+        // assert Connection: close + follow-up not served, not EOF (HTTP.sys may keep
+        // the socket half-open until the idle timeout).
+        _ = eof;
+
+        string? followUp = await TrySendAndReadAsync ( stream, "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n" );
+        Assert.IsTrue ( followUp is null || !followUp.Contains ( "HTTP/1.1 200", StringComparison.Ordinal ),
+            $"Closed connection must not serve the next request. Raw: {followUp}" );
+    }
+
+    [TestMethod]
+    public async Task ExpectSseResponseWithoutReadingBody_ClosesConnection () {
+        using var host = StartServer ();
+
+        using var client = new TcpClient ();
+        await ConnectAsync ( client, host );
+        await using var stream = client.GetStream ();
+
+        await WriteAsciiAsync ( stream,
+            $"POST /sse HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n" );
+
+        (string response, bool eof) = await ReadUntilEofOrIdleAsync ( stream );
+        StringAssert.Contains ( response, "HTTP/1.1 200" );
+        StringAssert.Contains ( response, "hello" );
+        StringAssert.Contains ( response, "Connection: close" );
+        // 2026-12-31: See ExpectStreamingResponseWithoutReadingBody_ClosesConnection:
+        // assert Connection: close + follow-up not served, not EOF (HTTP.sys may keep
+        // the socket half-open until the idle timeout).
+        _ = eof;
+
+        string? followUp = await TrySendAndReadAsync ( stream, "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n" );
+        Assert.IsTrue ( followUp is null || !followUp.Contains ( "HTTP/1.1 200", StringComparison.Ordinal ),
+            $"Closed connection must not serve the next request. Raw: {followUp}" );
+    }
+
+    [TestMethod]
+    public async Task ExpectStreamingResponseAfterReadingBody_KeepsConnectionAlive () {
+        using var host = StartServer ();
+
+        using var client = new TcpClient ();
+        await ConnectAsync ( client, host );
+        await using var stream = client.GetStream ();
+
+        await WriteAsciiAsync ( stream,
+            $"POST /streamresp-read HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 512\r\n\r\n" );
+
+        string interim = await ReadResponseAsync ( stream );
+        StringAssert.Contains ( interim, "HTTP/1.1 100 Continue" );
+
+        await WriteAsciiAsync ( stream, new string ( 'b', 512 ) );
+        string response = await ReadResponseAsync ( stream );
+        StringAssert.Contains ( response, "HTTP/1.1 200" );
+        StringAssert.Contains ( response, "hello" );
+        // 2026-12-31: On Windows both engines keep the connection alive here. The
+        // non-Windows HttpListener closes instead; accept either, but when it stays
+        // open the next request must be served (checked below).
+        bool closed = HasConnectionClose ( response );
+        if (!closed) {
+            await WriteAsciiAsync ( stream, "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" );
+            string okResponse = await ReadUntilClosedAsync ( stream );
+            StringAssert.Contains ( okResponse, "HTTP/1.1 200" );
+            StringAssert.EndsWith ( okResponse, "ok" );
+        }
+    }
+
     private static bool HasConnectionClose ( string response ) =>
         response.Contains ( "Connection: close", StringComparison.OrdinalIgnoreCase );
 
@@ -284,6 +395,25 @@ public sealed class ExpectContinueCloseTests {
             router.MapPost ( "/throw-read", ( HttpRequest request ) => {
                 _ = request.RawBody.Length;
                 throw new InvalidOperationException ( "boom-read" );
+            } );
+            // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001, streaming follow-up): streaming
+            // response and SSE routes that never read the request body, plus a control
+            // that reads the body before streaming.
+            router.MapPost ( "/streamresp", ( HttpRequest request ) => {
+                var stream = request.GetResponseStream ();
+                stream.Write ( Encoding.ASCII.GetBytes ( "hello" ) );
+                return stream.Close ();
+            } );
+            router.MapPost ( "/streamresp-read", ( HttpRequest request ) => {
+                _ = request.RawBody.Length;
+                var stream = request.GetResponseStream ();
+                stream.Write ( Encoding.ASCII.GetBytes ( "hello" ) );
+                return stream.Close ();
+            } );
+            router.MapPost ( "/sse", ( HttpRequest request ) => {
+                var eventSource = request.GetEventSource ();
+                eventSource.Send ( "hello" );
+                return eventSource.Close ();
             } );
             router.MapGet ( "/ok", ( HttpRequest request ) => new HttpResponse ( "ok" ) );
         }, config => {
