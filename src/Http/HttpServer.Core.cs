@@ -329,6 +329,22 @@ public partial class HttpServer {
                 return;
             }
 
+            // 2026-12-31: HTTP.sys (Default engine) only sends 100 Continue when the Expect
+            // field is exactly "100-continue". With a list, duplicate headers, unknown member
+            // or parameters, HTTP.sys waits for the request body without sending 100 or a
+            // final response, violating RFC 9110 §10.1.1 (MUST NOT wait for content before
+            // sending 100 Continue). Respond 417 before routing; the client can retry without
+            // Expect. The definitive fix is HTTP.sys accepting Expect lists; this workaround
+            // can be removed when that happens. Cadente handles Expect lists and is unaffected.
+            if (currentConfig.Engine is HttpListenerAbstractEngine
+                && HasUnsupportedDefaultExpect ( request.Headers.Expect )) {
+                executionResult.Status = HttpServerExecutionStatus.MalformedRequest;
+                baseResponse.StatusCode = 417;
+                if (request.ContentLength != 0)
+                    baseResponse.KeepAlive = false;
+                return;
+            }
+
             handler.HttpRequestOpen ( request );
 
             #endregion
@@ -660,5 +676,11 @@ finishSending:
                 }
             }
         }
+    }
+
+    private static bool HasUnsupportedDefaultExpect ( string? expect ) {
+        if (string.IsNullOrWhiteSpace ( expect ))
+            return false;
+        return !expect.Trim ().Equals ( "100-continue", StringComparison.OrdinalIgnoreCase );
     }
 }
