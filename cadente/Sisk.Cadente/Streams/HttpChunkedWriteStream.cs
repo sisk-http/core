@@ -13,6 +13,7 @@ namespace Sisk.Cadente.Streams;
 
 internal class HttpChunkedWriteStream : Stream {
     private Stream _stream;
+    private bool _disposed;
 
     private static readonly byte [] s_crlfBytes = "\r\n"u8.ToArray ();
     private static readonly byte [] s_finalChunkBytes = "0\r\n\r\n"u8.ToArray ();
@@ -21,7 +22,9 @@ internal class HttpChunkedWriteStream : Stream {
 
     public override bool CanSeek => false;
 
-    public override bool CanWrite => true;
+    // 2026-12-31: CanWrite reflects disposal so callers do not treat the terminated
+    // chunked stream as writable after Complete/Dispose (SISK-CHUNKED-WRITE-DISPOSE-001).
+    public override bool CanWrite => !_disposed;
 
     public override long Length => throw new NotImplementedException ();
 
@@ -32,6 +35,7 @@ internal class HttpChunkedWriteStream : Stream {
     }
 
     public override void Flush () {
+        ObjectDisposedException.ThrowIf ( _disposed, this );
         _stream.Flush ();
     }
 
@@ -48,6 +52,13 @@ internal class HttpChunkedWriteStream : Stream {
     }
 
     public override void Write ( byte [] buffer, int offset, int count ) {
+        ObjectDisposedException.ThrowIf ( _disposed, this );
+
+        // 2026-12-31: validate the buffer and range before writing any byte; the chunk
+        // header must not reach the wire when the payload cannot be written, otherwise
+        // the chunked framing is corrupted (SISK-CHUNKED-WRITE-ARGS-001).
+        ArgumentNullException.ThrowIfNull ( buffer );
+        ReadOnlySpan<byte> payload = buffer.AsSpan ( offset, count );
 
         if (count == 0) {
             return;
@@ -55,11 +66,16 @@ internal class HttpChunkedWriteStream : Stream {
 
         _stream.Write ( Encoding.ASCII.GetBytes ( count.ToString ( "X" ) ) );
         _stream.Write ( s_crlfBytes );
-        _stream.Write ( buffer.AsSpan ( offset, count ) );
+        _stream.Write ( payload );
         _stream.Write ( s_crlfBytes );
     }
 
     internal void Complete ( bool flush ) {
+        if (_disposed) {
+            return;
+        }
+        _disposed = true;
+
         if (_stream is not { } stream) {
             return;
         }
