@@ -18,11 +18,13 @@ sealed class UndisposableNetworkStream : Stream {
     private readonly Action? pendingHeadersWritten;
     private readonly long contentLength;
     private readonly Action? contentLengthExceeded;
+    private readonly bool closeBaseStreamOnDispose;
     private long bytesWritten;
     private bool contentLengthViolated;
 
-    public UndisposableNetworkStream ( Stream baseStream ) {
+    public UndisposableNetworkStream ( Stream baseStream, bool closeBaseStreamOnDispose = false ) {
         this.baseStream = baseStream;
+        this.closeBaseStreamOnDispose = closeBaseStreamOnDispose;
         contentLength = -1;
     }
 
@@ -132,10 +134,33 @@ sealed class UndisposableNetworkStream : Stream {
     protected override void Dispose ( bool disposing ) {
         if (disposing) {
             WritePendingHeaders ();
+
+            // 2027-01-01: only the WebSocket upgrade stream (101, no Content-Length) closes the
+            // base stream on dispose, so disposing the ManagedWebSocket unblocks a SendAsync held
+            // by backpressure and a CloseOutputAsync waiting for the send lock
+            // (SISK-WS-CLOSE-DISPOSE-CONCURRENCY-001). Close() (graceful FIN after the buffered
+            // close frame) is used instead of Dispose(): disposing the NetworkStream aborts the
+            // socket and the client never receives the close frame. Normal responses keep the
+            // base stream open for keep-alive and the Content-Length underflow check above.
+            if (closeBaseStreamOnDispose) {
+                try {
+                    baseStream.Close ();
+                }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) {
+                    // 2027-01-01: closing the upgrade stream is best-effort; a broken
+                    // connection must not turn Dispose into a new failure because the
+                    // HttpConnection teardown disposes the same chain again.
+                }
+            }
         }
     }
 
     public override ValueTask DisposeAsync () {
+        if (closeBaseStreamOnDispose) {
+            Dispose ( disposing: true );
+            return ValueTask.CompletedTask;
+        }
+
         if (pendingHeaderLength > 0) {
             return FlushPendingHeadersAsync ( default );
         }

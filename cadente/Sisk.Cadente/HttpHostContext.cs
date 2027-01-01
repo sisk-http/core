@@ -476,9 +476,12 @@ public sealed class HttpHostContext {
         }
 
         private Stream CreateOutputStream ( bool chunked ) {
+            // 2027-01-01: the non-chunked stream created here serves the 101 WebSocket upgrade
+            // (headers already written), so disposing the ManagedWebSocket must close the socket
+            // to unblock pending send/close operations (SISK-WS-CLOSE-DISPOSE-CONCURRENCY-001).
             return chunked switch {
                 true => new HttpChunkedWriteStream ( _baseOutputStream ),
-                false => new UndisposableNetworkStream ( _baseOutputStream )
+                false => new UndisposableNetworkStream ( _baseOutputStream, closeBaseStreamOnDispose: true )
             };
         }
 
