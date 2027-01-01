@@ -311,6 +311,7 @@ public sealed class HttpHostContext {
                     headerSize,
                     () => _session.PendingResponseStream = null,
                     GetDeclaredContentLength (),
+                    _session.Abort,
                     _session.Abort );
                 _session.PendingResponseStream = outputStream;
                 headersSent = true;
@@ -361,6 +362,7 @@ public sealed class HttpHostContext {
                 headerSize,
                 () => _session.PendingResponseStream = null,
                 GetDeclaredContentLength (),
+                _session.Abort,
                 _session.Abort );
             _session.PendingResponseStream = outputStream;
             return outputStream;
@@ -377,6 +379,7 @@ public sealed class HttpHostContext {
             }
 
             ThrowIfExceedsDeclaredContentLength ( content.Length );
+            ThrowIfBelowDeclaredContentLength ( content.Length );
             _session.WriteHttpResponse ( content );
             headersSent = true;
         }
@@ -396,6 +399,7 @@ public sealed class HttpHostContext {
             }
 
             ThrowIfExceedsDeclaredContentLength ( content.Length );
+            ThrowIfBelowDeclaredContentLength ( content.Length );
             _session.ResponseHeadersAlreadySent = true;
             _session.PendingResponseStream = null;
             headersSent = true;
@@ -472,6 +476,17 @@ public sealed class HttpHostContext {
             if (declaredContentLength >= 0 && length > declaredContentLength) {
                 _session.Abort ();
                 throw new ProtocolViolationException ( SR.HttpHostContext_ContentLengthExceeded );
+            }
+        }
+
+        // 2026-12-31: an inline body shorter than the declared Content-Length would
+        // desync keep-alive framing; reject it before any header reaches the wire.
+        private void ThrowIfBelowDeclaredContentLength ( long length ) {
+            long declaredContentLength = GetDeclaredContentLength ();
+
+            if (declaredContentLength >= 0 && length < declaredContentLength) {
+                _session.Abort ();
+                throw new InvalidOperationException ( SR.HttpHostContext_ContentLengthUnderflow );
             }
         }
 
