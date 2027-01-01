@@ -450,6 +450,12 @@ public sealed class HttpHostContext {
                     throw new InvalidOperationException ( SR.HttpHostContext_ContentLengthRequired );
                 }
             }
+
+            // 2026-12-31: stream responses serialize headers inside GetResponseStream/
+            // GetResponseStreamAsync, before HttpConnection can prepare the connection
+            // header after the handler returns. Announce Connection: close here (RFC 9110
+            // section 7.6.1) so the header is on the wire before the connection closes.
+            _session.PrepareResponseConnectionHeader ();
         }
 
         [MethodImpl ( MethodImplOptions.AggressiveInlining )]
