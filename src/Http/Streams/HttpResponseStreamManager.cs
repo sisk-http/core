@@ -21,6 +21,7 @@ namespace Sisk.Core.Http.Streams;
 public sealed class HttpResponseStreamManager {
     internal HttpServerEngineContextResponse listenerResponse;
     internal bool hasSentData;
+    internal HttpRequest hostRequest;
     private Lazy<ResponseStreamWriter> innerResponseStream;
 
     // calculated on chunked encoding, but set on SetContentLength
@@ -28,6 +29,16 @@ public sealed class HttpResponseStreamManager {
 
     internal HttpResponseStreamManager ( HttpServerEngineContextResponse listenerResponse, HttpServerEngineContextRequest listenerRequest, HttpRequest host ) {
         this.listenerResponse = listenerResponse ?? throw new ArgumentNullException ( nameof ( listenerResponse ) );
+        hostRequest = host;
+        // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): streaming headers are flushed
+        // during the handler, before HttpServer Step 4, and on Cadente merely accessing
+        // OutputStream prepares the Connection header. Decide KeepAlive here, before
+        // the Lazy factory touches OutputStream, so an unread Expect body still yields
+        // Connection: close. A handler that reads the body after GetResponseStream()
+        // but before writing also closes — RFC-valid, just less precise.
+        if (HttpServer.ShouldCloseForUnreadExpectBody ( host )) {
+            listenerResponse.KeepAlive = false;
+        }
         innerResponseStream = new Lazy<ResponseStreamWriter> ( () => new ResponseStreamWriter ( listenerResponse.OutputStream, this ) );
 
         if (host.Context.MatchedRoute?.UseCors == true)
@@ -252,6 +263,15 @@ internal sealed class ResponseStreamWriter : Stream {
     public override Int64 Position { get => BaseStream.Position; set => BaseStream.Position = value; }
 
     public override void Flush () {
+        // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): streaming headers are flushed
+        // during the handler, before HttpServer Step 4, so an unread Expect body must
+        // set KeepAlive=false before the first byte reaches the engine; otherwise the
+        // response goes out without Connection: close and the unread body is consumed
+        // as the next request on a reused connection.
+        if (!Parent.hasSentData
+            && HttpServer.ShouldCloseForUnreadExpectBody ( Parent.hostRequest )) {
+            Parent.listenerResponse.KeepAlive = false;
+        }
         BaseStream.Flush ();
     }
 
@@ -268,6 +288,12 @@ internal sealed class ResponseStreamWriter : Stream {
     }
 
     public override void Write ( Byte [] buffer, Int32 offset, Int32 count ) {
+        // 2026-12-31 (SISK-EXPECT-DEFAULT-CLOSE-001): see Flush — the close decision
+        // must land before the first write flushes the streaming response headers.
+        if (!Parent.hasSentData
+            && HttpServer.ShouldCloseForUnreadExpectBody ( Parent.hostRequest )) {
+            Parent.listenerResponse.KeepAlive = false;
+        }
         if (Parent.listenerResponse.ContentLength64 <= 0 && !Parent.hasSentData) {
             Parent.SendChunked = true;
         }
